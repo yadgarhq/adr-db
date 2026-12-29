@@ -1,17 +1,118 @@
-//! The shared fixture: the engine the suite runs against, and the harness that
+//! The shared fixture: a migrated database per test, and the harness that
 //! runs the real binary.
 //!
-//! **THE ADR KEEPS ONLY THE HARNESS.** yadgarhq/task-db's copy of this file
-//! also holds `World`, a service and its pool per test, with seeded users and
-//! projects. Copy that half when the module's first RPC lands.
+//! Each test gets its own database, named by the caller, so the suite
+//! parallelises without two tests racing on one schema. EVERY name passes
+//! [`assert_test_db_name`] before anything is created: the fleet runs this suite
+//! against a shared engine and drops databases by the prefix
+//! `.fleet-test-db.json` declares, so a name outside it would be left behind or,
+//! worse, collide with another repository's.
 
 #![allow(dead_code)]
 
-use sqlx::Connection;
+use sqlx::{Connection, MySqlPool};
+use yadgar_adr_db::{schema, service::AdrDb};
+
+/// The prefix `.fleet-test-db.json` declares, read from the file rather than
+/// restated, so the guard and the declaration cannot drift apart.
+pub fn test_db_prefix() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/.fleet-test-db.json");
+    let text = std::fs::read_to_string(path).expect(".fleet-test-db.json is readable");
+    let marker = "\"test_db_prefix\"";
+    let after = &text[text.find(marker).expect("test_db_prefix is declared") + marker.len()..];
+    let value = after
+        .split('"')
+        .nth(1)
+        .expect("test_db_prefix has a string value");
+    value.to_string()
+}
+
+/// Refuse a per-test database name outside the declared prefix.
+///
+/// PURE apart from reading the file, and called before any connection, so a
+/// test can prove the refusal without an engine.
+pub fn assert_test_db_name(name: &str) {
+    let prefix = test_db_prefix();
+    assert!(
+        name.starts_with(&prefix),
+        "per-test database {name:?} must start with {prefix:?} (.fleet-test-db.json)"
+    );
+}
+
+/// The pool size every fixture is built with. Stated, never inherited from
+/// sqlx's default, and above `store`'s `MIN_CONNECTIONS` of two so migration
+/// keeps the two connections it holds at once.
+const FIXTURE_POOL_SIZE: u32 = 4;
 
 pub fn dsn() -> String {
     std::env::var("YADGAR_TEST_DSN")
         .expect("YADGAR_TEST_DSN is unset; these tests assert what a real MariaDB does")
+}
+
+/// The DSN with any trailing `/database` removed.
+///
+/// Split on the first `/` AFTER the scheme, never the last one anywhere: a
+/// rsplit finds the second slash of `mysql://` when the DSN names no database,
+/// and silently builds `mysql://<db>`.
+fn base() -> String {
+    let dsn = dsn();
+    let after_scheme = dsn.find("://").map(|i| i + 3).unwrap_or(0);
+    match dsn[after_scheme..].find('/') {
+        Some(i) => dsn[..after_scheme + i].to_string(),
+        None => dsn,
+    }
+}
+
+/// A service and the pool behind it, dropped and recreated per test.
+///
+/// The POOL is exposed deliberately: the S2 schema assertions reach the tables
+/// directly, because no S2 RPC writes a row.
+pub struct World {
+    pub db: AdrDb,
+    pub pool: MySqlPool,
+    /// The version `apply` reported: the ledger's answer, not a count of tables.
+    pub applied: u64,
+}
+
+impl World {
+    /// A fresh database named `name`, migrated to head through the same
+    /// `migrate::apply` call `main` makes.
+    pub async fn fresh(name: &str) -> Self {
+        assert_test_db_name(name);
+        let mut root = sqlx::MySqlConnection::connect(&dsn())
+            .await
+            .expect("connect");
+        for stmt in [
+            format!("DROP DATABASE IF EXISTS {name}"),
+            format!("CREATE DATABASE {name}"),
+        ] {
+            // AUDIT: `name` is a literal in the calling test file, checked above.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut root)
+                .await
+                .expect("ddl");
+        }
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(FIXTURE_POOL_SIZE)
+            .connect(&format!("{}/{name}", base()))
+            .await
+            .expect("pool");
+        let applied =
+            yadgar_store::migrate::apply(&pool, &schema::migrations().expect("set"), &lock())
+                .await
+                .expect("migrate");
+        Self {
+            db: AdrDb::new(pool.clone()),
+            pool,
+            applied,
+        }
+    }
+}
+
+/// The migration lock as `main` builds it, with the chart's shipped wait.
+/// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
+pub fn lock() -> yadgar_store::migrate::LockOptions {
+    yadgar_store::migrate::LockOptions::new(60).expect("60 seconds is a wait")
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -120,6 +221,7 @@ fn parse_dsn(dsn: &str) -> (String, String, String, u16) {
 /// into — `World::build`'s own DDL, without opening a pool here: the binary
 /// owns that pool, not this test.
 pub async fn fresh_boot_database(name: &str) {
+    assert_test_db_name(name);
     let mut root = sqlx::MySqlConnection::connect(&dsn())
         .await
         .expect("connect to create the boot fixture's database");

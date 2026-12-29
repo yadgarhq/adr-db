@@ -19,7 +19,8 @@ use yadgar_store::migrate::LockOptions;
 use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
-use yadgar_adr_db::{boot, rotate, schema};
+use yadgar_adr_db::pb::yadgar::adr::v1::adr_db_service_server::AdrDbServiceServer;
+use yadgar_adr_db::{boot, rotate, schema, service::AdrDb};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
@@ -160,12 +161,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // is REQUESTED; a `timeout` wrapped round the serving future itself would fix
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
-    // THE MODULE'S SERVICES GO HERE. The adr serves no RPC: it has no
-    // proto yet. Add the generated server to `routes` (for example
-    // `routes.add_service(FooDbServiceServer::new(FooDb::new(pool)))`) and hand
-    // it `pool`. Until then the pool is held for the life of the server and
-    // closed after the drain.
-    let routes = tonic::service::Routes::default();
+    //
+    // `AdrDbService` is the one service here. At stage S2 every RPC answers
+    // UNIMPLEMENTED; the service holds a clone of `pool` for S3, and this
+    // function closes the pool after the drain.
+    let routes = tonic::service::Routes::new(AdrDbServiceServer::new(AdrDb::new(pool.clone())));
 
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serve = server

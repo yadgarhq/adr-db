@@ -44,6 +44,12 @@ tonic = { version = "0.14", default-features = false, features = [
   # speak TLS to it; the flag is opt-in and off, so it still does by default.
   "tls-ring",
 ] }
+# The generated `AdrDbService` server and its messages (D16): types come from
+# the vendored contract through `build.rs`, never by hand. `prost-types` is for
+# `google.protobuf.FieldMask`, which `UpdateAdrRequest` carries.
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
 # The shared instrumentation seam (D67), pinned by release tag like every in-org crate.
 yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.2", features = ["grpc"] }
 # WHICH SIGNALS END THIS PROCESS, decided once for the estate rather than once
@@ -98,11 +104,13 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+[build-dependencies]
+tonic-prost-build = "0.14"
 
 [dev-dependencies]
 # `tests/chart_request_deadline.rs` reads `min_request_timeout()`, the lowest
-# request timeout a caller can set. A DEV dependency while the adr has no
-# handler. When the first handler lands it becomes a normal one:
+# request timeout a caller can set. A DEV dependency while every RPC answers
+# UNIMPLEMENTED (stage S2). S3's first real handler makes it a normal one:
 # `yadgar_dial::Deadline` bounds the pool wait by the caller's `grpc-timeout`
 # (ADR-1019; yadgarhq/task-db's `src/txn.rs` is the pattern).
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
