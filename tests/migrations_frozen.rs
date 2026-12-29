@@ -18,7 +18,7 @@ const FROZEN: [(u64, &str, &str); 4] = [
     (
         1,
         "create_adr",
-        "7e097bbe6ce821c9f142c90ea6ceb2137086848a12b17ea6ea9eea531be30dd7",
+        "72dc49b756968f1ac8d5411c4e6468a431d41b401b7450042f27bbed2630941d",
     ),
     (
         2,

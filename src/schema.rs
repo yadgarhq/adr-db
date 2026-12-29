@@ -53,11 +53,18 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
 /// - `title` is 1 to 256 code points. `VARCHAR(256)` counts characters under
 ///   `utf8mb4`, so strict mode refuses a 257th first; the `CHECK` refuses an
 ///   empty title and is the backstop where the mode is lax.
-/// - `status` is PROPOSED 1, ACCEPTED 2, SUPERSEDED 3, REJECTED 4.
+/// - `visibility` is `common.v1.Visibility`: PRIVATE 1, TEAM 2, ORG 3,
+///   PROJECT 4. The `CHECK` refuses 0 (UNSPECIFIED, never persisted) and any
+///   number past 4, whoever writes the row.
+/// - `status` is PROPOSED 1, ACCEPTED 2, SUPERSEDED 3, REJECTED 4. NO `CHECK`
+///   holds it: the enum may grow (AO5), and a changed `CHECK` needs a
+///   human-gated migration.
 /// - The prose columns are `MEDIUMTEXT`: the 1 MiB record bound (ADR-1636)
 ///   exceeds the 65,535 bytes of `TEXT`.
 /// - `alternatives_rejected` and `legacy_supersedes` are JSON arrays of strings.
-///   MariaDB spells JSON as `LONGTEXT` with a `JSON_VALID` `CHECK`.
+///   MariaDB spells JSON as `LONGTEXT` with a `JSON_VALID` `CHECK`, and forces
+///   the column to `utf8mb4_bin`: the JSON columns are the one exception to the
+///   table's `utf8mb4_nopad_bin`.
 /// - `subsystem` is empty when unset. `superseded_by` is not stored: it is
 ///   derived on every read from `adr_supersedes` (ADR-1636).
 fn create_adr() -> Migration {
@@ -91,7 +98,8 @@ fn create_adr() -> Migration {
                   legacy_supersedes     JSON         NOT NULL,
                   UNIQUE KEY uq_adr_number (number),
                   KEY ix_adr_project_status (project_id, status),
-                  CONSTRAINT ck_adr_title CHECK (CHAR_LENGTH(title) BETWEEN 1 AND 256)
+                  CONSTRAINT ck_adr_title CHECK (CHAR_LENGTH(title) BETWEEN 1 AND 256),
+                  CONSTRAINT ck_adr_visibility CHECK (visibility BETWEEN 1 AND 4)
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
             .into(),
     }

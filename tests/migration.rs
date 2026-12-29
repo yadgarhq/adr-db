@@ -35,12 +35,13 @@ struct Column {
     column_type: String,
     nullable: String,
     collation: Option<String>,
+    default: Option<String>,
 }
 
 async fn column(pool: &MySqlPool, table: &str, name: &str) -> Column {
-    let row: (String, String, Option<String>) = sqlx::query_as(
+    let row: (String, String, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT CAST(column_type AS CHAR), CAST(is_nullable AS CHAR), \
-         CAST(collation_name AS CHAR) FROM information_schema.columns \
+         CAST(collation_name AS CHAR), CAST(column_default AS CHAR) FROM information_schema.columns \
          WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
     )
     .bind(table)
@@ -53,6 +54,7 @@ async fn column(pool: &MySqlPool, table: &str, name: &str) -> Column {
         column_type: row.0,
         nullable: row.1,
         collation: row.2,
+        default: row.3,
     }
 }
 
@@ -396,6 +398,10 @@ async fn every_key_and_id_column_is_utf8mb4_nopad_bin() {
         ("adr", "id"),
         ("adr", "project_id"),
         ("adr", "subsystem"),
+        ("adr", "owner_user_id"),
+        ("adr", "created_by"),
+        ("adr", "updated_by"),
+        ("adr", "team_id"),
         ("adr_supersedes", "adr_id"),
         ("adr_supersedes", "target_id"),
         ("adr_write", "project_id"),
@@ -409,6 +415,65 @@ async fn every_key_and_id_column_is_utf8mb4_nopad_bin() {
             Some("utf8mb4_nopad_bin"),
             "{table}.{name}"
         );
+    }
+}
+
+/// MariaDB forces a JSON column to `utf8mb4_bin`, whatever the table default
+/// says, so the two JSON columns are the one exception to the test above.
+#[tokio::test]
+async fn the_json_columns_are_the_one_exception_to_nopad_bin() {
+    let w = World::fresh("adr_db_migration_json_collation").await;
+    for name in ["alternatives_rejected", "legacy_supersedes"] {
+        let c = column(&w.pool, "adr", name).await;
+        assert_eq!(c.collation.as_deref(), Some("utf8mb4_bin"), "adr.{name}");
+    }
+}
+
+/// The `Meta` envelope columns as task-db's: what each one is, whether it takes
+/// NULL and what it defaults to.
+#[tokio::test]
+async fn the_meta_envelope_columns_have_the_planned_shape() {
+    let w = World::fresh("adr_db_migration_envelope").await;
+    let version = column(&w.pool, "adr", "version").await;
+    assert_eq!(version.column_type, "bigint(20) unsigned");
+    assert_eq!(version.nullable, "NO");
+    assert_eq!(version.default.as_deref(), Some("1"));
+
+    let visibility = column(&w.pool, "adr", "visibility").await;
+    assert_eq!(visibility.column_type, "tinyint(4)");
+    assert_eq!(visibility.nullable, "NO");
+
+    let deleted_at = column(&w.pool, "adr", "deleted_at").await;
+    assert_eq!(deleted_at.nullable, "YES");
+    assert_eq!(deleted_at.default.as_deref(), Some("NULL"));
+}
+
+#[tokio::test]
+async fn visibility_is_1_to_4_and_nothing_else() {
+    let w = World::fresh("adr_db_migration_visibility").await;
+    for (n, visibility, ok) in [
+        (1u32, 0i32, false),
+        (2, 1, true),
+        (3, 4, true),
+        (4, 5, false),
+    ] {
+        let res = sqlx::query(
+            "INSERT INTO adr (id, project_id, owner_user_id, visibility, created_by, updated_by, \
+             number, title, status, decided_on, decision, context, rationale, consequences, \
+             revisit_trigger, alternatives_rejected, legacy_supersedes) \
+             VALUES (?, 'p', 'u1', ?, 'u1', 'u1', ?, 't', 1, '2026-12-12', 'd', 'c', 'r', 'c', 't', '[]', '[]')",
+        )
+        .bind(format!("adr-{n}"))
+        .bind(visibility)
+        .bind(n)
+        .execute(&w.pool)
+        .await;
+        if ok {
+            res.unwrap_or_else(|e| panic!("visibility {visibility} is taken: {e}"));
+        } else {
+            let err = res.expect_err("visibility outside 1..4 is refused");
+            assert_eq!(code(&err), CHECK_FAILED, "visibility {visibility}: {err}");
+        }
     }
 }
 
