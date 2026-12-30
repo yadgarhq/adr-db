@@ -17,7 +17,7 @@ use tonic::Status;
 
 use crate::digest::{fields_sha256, Fields};
 use crate::pb::yadgar::adr::v1::{Adr, AdrStatus, CreateAdrRequest};
-use crate::pb::yadgar::common::v1::{Meta, Scope, ScopeProjectClass, Visibility};
+use crate::pb::yadgar::common::v1::{Idempotency, Meta, Scope, ScopeProjectClass, Visibility};
 use crate::sql::scope_of;
 
 /// The width of `adr_write.idem_key`, in bytes.
@@ -53,15 +53,22 @@ pub struct Create<'a> {
     pub payload: Vec<u8>,
 }
 
-pub fn check(req: &CreateAdrRequest) -> Result<Create<'_>, Status> {
-    let scope = scope_of(&req.scope)?;
-    let key = req.idempotency.as_ref().map_or("", |i| i.key.as_str());
+/// The caller's idempotency key: at most [`MAX_KEY_BYTES`] bytes. An empty key
+/// records no claim.
+pub fn idem_key(idempotency: &Option<Idempotency>) -> Result<&str, Status> {
+    let key = idempotency.as_ref().map_or("", |i| i.key.as_str());
     if key.len() > MAX_KEY_BYTES {
         return Err(Status::invalid_argument(format!(
             "the idempotency key is {} bytes; at most {MAX_KEY_BYTES} are allowed",
             key.len()
         )));
     }
+    Ok(key)
+}
+
+pub fn check(req: &CreateAdrRequest) -> Result<Create<'_>, Status> {
+    let scope = scope_of(&req.scope)?;
+    let key = idem_key(&req.idempotency)?;
     let adr = req
         .adr
         .as_ref()
@@ -76,7 +83,7 @@ pub fn check(req: &CreateAdrRequest) -> Result<Create<'_>, Status> {
     }
     let requested = adr.meta.as_ref().map_or(0, |m| m.visibility);
     let visibility = visibility(scope, requested)?;
-    let subsystem = text(adr)?;
+    let subsystem = text(adr, None)?;
     let sha = fields_sha256(&Fields {
         title: &adr.title,
         decided_on: &adr.decided_on,
@@ -181,15 +188,24 @@ pub fn echo(value: &str) -> String {
     format!("{}...", &value[..end])
 }
 
-/// The text fields, checked. Returns the stored `subsystem` (trimmed and
-/// lowercased).
-fn text(adr: &Adr) -> Result<String, Status> {
-    if adr.title.trim().is_empty() || adr.title.chars().count() > MAX_TITLE_CHARS {
+/// Whether the check covers `field`: every field when `mask` is `None` (a
+/// create), only the named ones for an update.
+fn covers(mask: Option<&[&str]>, field: &str) -> bool {
+    mask.is_none_or(|paths| paths.contains(&field))
+}
+
+/// The text fields, checked: all of them for a create (`mask` is `None`), the
+/// named ones for an update. Returns the stored `subsystem` (trimmed and
+/// lowercased), empty when it is not covered.
+pub fn text(adr: &Adr, mask: Option<&[&str]>) -> Result<String, Status> {
+    if covers(mask, "title")
+        && (adr.title.trim().is_empty() || adr.title.chars().count() > MAX_TITLE_CHARS)
+    {
         return Err(invalid(format!(
             "adr.title must be 1 to {MAX_TITLE_CHARS} code points and not blank"
         )));
     }
-    if !real_date(&adr.decided_on) {
+    if covers(mask, "decided_on") && !real_date(&adr.decided_on) {
         return Err(invalid(format!(
             "adr.decided_on {:?} is not a calendar date as YYYY-MM-DD",
             echo(&adr.decided_on)
@@ -202,30 +218,47 @@ fn text(adr: &Adr) -> Result<String, Status> {
         ("consequences", &adr.consequences),
         ("revisit_trigger", &adr.revisit_trigger),
     ];
-    if let Some((field, _)) = prose.iter().find(|(_, v)| v.trim().is_empty()) {
+    if let Some((field, _)) = prose
+        .iter()
+        .find(|(f, v)| covers(mask, f) && v.trim().is_empty())
+    {
         return Err(invalid(format!("adr.{field} is required and not blank")));
     }
-    entries(adr)?;
-    let subsystem = adr.subsystem.trim().to_lowercase();
-    let shaped = subsystem.chars().count() <= MAX_SUBSYSTEM_CHARS
-        && subsystem.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        });
-    if !shaped {
-        return Err(invalid(format!(
-            "adr.subsystem {:?} must match [a-z0-9._-]{{1,{MAX_SUBSYSTEM_CHARS}}} once trimmed \
-             and lowercased",
-            echo(&adr.subsystem)
-        )));
+    entries(adr, mask)?;
+    let mut subsystem = String::new();
+    if covers(mask, "subsystem") {
+        subsystem = adr.subsystem.trim().to_lowercase();
+        let shaped = subsystem.chars().count() <= MAX_SUBSYSTEM_CHARS
+            && subsystem.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            });
+        if !shaped {
+            return Err(invalid(format!(
+                "adr.subsystem {:?} must match [a-z0-9._-]{{1,{MAX_SUBSYSTEM_CHARS}}} once \
+                 trimmed and lowercased",
+                echo(&adr.subsystem)
+            )));
+        }
     }
-    // The plan counts `title`, "the six prose fields", every list entry and
-    // `subsystem`. The proto has five prose fields; `decided_on` is read as
-    // the sixth (ADR-1804: the stricter reading, ten bytes).
+    if mask.is_none() {
+        bound(adr, &subsystem)?;
+    }
+    Ok(subsystem)
+}
+
+/// The 1 MiB record bound (ADR-1636) over `adr` as it will be stored, with its
+/// stored `subsystem`.
+///
+/// The plan counts `title`, "the six prose fields", every list entry and
+/// `subsystem`. The proto has five prose fields; `decided_on` is read as the
+/// sixth (ADR-1804: the stricter reading, ten bytes).
+pub fn bound(adr: &Adr, subsystem: &str) -> Result<(), Status> {
     let total = [&adr.title, &adr.decided_on, &adr.context, &adr.decision]
         .iter()
         .chain([&adr.rationale].iter())
-        .chain([&adr.consequences, &adr.revisit_trigger, &subsystem].iter())
+        .chain([&adr.consequences, &adr.revisit_trigger].iter())
         .map(|s| s.len())
+        .chain([subsystem.len()])
         .chain(adr.alternatives_rejected.iter().map(String::len))
         .chain(adr.legacy_supersedes.iter().map(String::len))
         .sum::<usize>();
@@ -234,42 +267,51 @@ fn text(adr: &Adr) -> Result<String, Status> {
             "the record's text is {total} bytes; at most {MAX_TEXT_BYTES} are allowed (ADR-1636)"
         )));
     }
-    Ok(subsystem)
+    Ok(())
 }
 
 /// The list fields: no blank entry, a legacy reference of at most 255 bytes,
 /// at most [`MAX_SUPERSEDES`] targets, and no target named twice.
-fn entries(adr: &Adr) -> Result<(), Status> {
-    if adr.supersedes.len() > MAX_SUPERSEDES {
+fn entries(adr: &Adr, mask: Option<&[&str]>) -> Result<(), Status> {
+    let (supersedes, alternatives, legacy) = (
+        covers(mask, "supersedes"),
+        covers(mask, "alternatives_rejected"),
+        covers(mask, "legacy_supersedes"),
+    );
+    if supersedes && adr.supersedes.len() > MAX_SUPERSEDES {
         return Err(invalid(format!(
             "adr.supersedes holds {} entries; at most {MAX_SUPERSEDES} are allowed",
             adr.supersedes.len()
         )));
     }
-    if adr
-        .alternatives_rejected
-        .iter()
-        .any(|a| a.trim().is_empty())
+    if alternatives
+        && adr
+            .alternatives_rejected
+            .iter()
+            .any(|a| a.trim().is_empty())
     {
         return Err(invalid(
             "adr.alternatives_rejected holds a blank entry".into(),
         ));
     }
-    if adr
-        .legacy_supersedes
-        .iter()
-        .any(|l| l.trim().is_empty() || l.len() > MAX_LEGACY_BYTES)
+    if legacy
+        && adr
+            .legacy_supersedes
+            .iter()
+            .any(|l| l.trim().is_empty() || l.len() > MAX_LEGACY_BYTES)
     {
         return Err(invalid(format!(
             "adr.legacy_supersedes entries are non-blank and at most {MAX_LEGACY_BYTES} bytes"
         )));
     }
-    let mut targets: Vec<&str> = adr.supersedes.iter().map(String::as_str).collect();
-    targets.sort_unstable();
-    if targets.iter().any(|t| t.trim().is_empty()) || targets.windows(2).any(|w| w[0] == w[1]) {
-        return Err(invalid(
-            "adr.supersedes holds a blank entry or names a record twice".into(),
-        ));
+    if supersedes {
+        let mut targets: Vec<&str> = adr.supersedes.iter().map(String::as_str).collect();
+        targets.sort_unstable();
+        if targets.iter().any(|t| t.trim().is_empty()) || targets.windows(2).any(|w| w[0] == w[1]) {
+            return Err(invalid(
+                "adr.supersedes holds a blank entry or names a record twice".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -297,7 +339,7 @@ pub fn real_date(s: &str) -> bool {
     year >= 1000 && (1..=days).contains(&day)
 }
 
-fn json(items: &[String]) -> Result<String, Status> {
+pub fn json(items: &[String]) -> Result<String, Status> {
     serde_json::to_string(items).map_err(|e| {
         tracing::error!(error = %e, "adr-db could not encode a string list");
         Status::internal("storage error")

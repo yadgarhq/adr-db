@@ -14,6 +14,8 @@
 //! observable across projects. Then `SELECT ... FOR UPDATE` in ascending id
 //! order and a re-check on the locked rows. The flips come before the edges:
 //! an edge insert's foreign-key check takes a shared lock on its target.
+//! A transition or an update locks its own record in the same statement
+//! (`lock_set`), so every row a call changes is locked in ascending id.
 //!
 //! **ONE VISIBILITY PER EDGE (ADR-1884).** A locked target whose visibility
 //! differs from the new record's is `INVALID_ARGUMENT`, and the transaction
@@ -77,6 +79,15 @@ fn holes(n: usize) -> String {
     vec!["?"; n].join(", ")
 }
 
+/// The locked state of the record a write changes, as [`lock_set`] reads it.
+pub struct Own {
+    /// In `Scope.project_id`, owned by `Scope.user_id`, and not deleted: the
+    /// write predicate (ADR-1650). The read set never widens it.
+    pub mine: bool,
+    pub version: u64,
+    pub status: i8,
+}
+
 /// Check, then lock, every target. Each must be the caller's own live
 /// ACCEPTED record in `Scope.project_id` (AO3 (a)), of `visibility`
 /// (ADR-1884).
@@ -86,43 +97,80 @@ pub async fn lock_targets(
     visibility: Visibility,
     targets: &[String],
 ) -> Result<(), Fail> {
-    if targets.is_empty() {
-        return Ok(());
+    lock_set(tx, scope, visibility, None, targets)
+        .await
+        .map(|_| ())
+}
+
+/// [`lock_targets`], and the record the call itself changes (`own`), in ONE
+/// `SELECT ... ORDER BY id FOR UPDATE`: every row a write changes is locked in
+/// ascending `id`, the record included (the plan's "Lock order"). Two
+/// statements (the targets, then the record) would take a target above the
+/// record first when `UpdateAdr` points a record at a newer target, and
+/// deadlock against a concurrent write of that record.
+///
+/// Returns the locked state of `own`, or `None` when `own` is `None` or the
+/// row is gone.
+pub async fn lock_set(
+    tx: &mut Transaction<'_, MySql>,
+    scope: &Scope,
+    visibility: Visibility,
+    own: Option<&str>,
+    targets: &[String],
+) -> Result<Option<Own>, Fail> {
+    if targets.is_empty() && own.is_none() {
+        return Ok(None);
     }
-    // AUDIT: only placeholders and the status number are interpolated.
-    let mut seen = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM adr WHERE id IN ({}) AND project_id = ? AND owner_user_id = ? \
-         AND deleted_at IS NULL AND status = {ACCEPTED}",
-        holes(targets.len())
-    )));
-    for t in targets {
-        seen = seen.bind(t);
+    if !targets.is_empty() {
+        // AUDIT: only placeholders and the status number are interpolated.
+        let mut seen = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM adr WHERE id IN ({}) AND project_id = ? AND owner_user_id = ? \
+             AND deleted_at IS NULL AND status = {ACCEPTED}",
+            holes(targets.len())
+        )));
+        for t in targets {
+            seen = seen.bind(t);
+        }
+        let seen = seen
+            .bind(&scope.project_id)
+            .bind(&scope.user_id)
+            .fetch_one(&mut **tx)
+            .await?;
+        if seen != targets.len() as i64 {
+            return Err(Status::failed_precondition(TARGET_REFUSED).into());
+        }
     }
-    let seen = seen
-        .bind(&scope.project_id)
-        .bind(&scope.user_id)
-        .fetch_one(&mut **tx)
-        .await?;
-    if seen != targets.len() as i64 {
-        return Err(Status::failed_precondition(TARGET_REFUSED).into());
-    }
+    let wanted = targets.len() + usize::from(own.is_some());
     // AUDIT: only placeholders are interpolated.
     let mut locked = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT project_id, owner_user_id, status, visibility, deleted_at IS NULL AS live \
-         FROM adr WHERE id IN ({}) ORDER BY id FOR UPDATE",
-        holes(targets.len())
+        "SELECT id, project_id, owner_user_id, status, visibility, version, \
+         deleted_at IS NULL AS live FROM adr WHERE id IN ({}) ORDER BY id FOR UPDATE",
+        holes(wanted)
     )));
     for t in targets {
         locked = locked.bind(t);
     }
+    if let Some(own) = own {
+        locked = locked.bind(own);
+    }
     let rows = locked.fetch_all(&mut **tx).await?;
-    let mut ok = rows.len() == targets.len();
+    let mut ok = rows.len() == wanted;
     let mut same_visibility = true;
+    let mut found = None;
     for row in &rows {
+        let id: String = row.try_get("id")?;
         let project: String = row.try_get("project_id")?;
         let owner: String = row.try_get("owner_user_id")?;
         let status: i8 = row.try_get("status")?;
         let live: bool = row.try_get("live")?;
+        if own == Some(id.as_str()) {
+            found = Some(Own {
+                mine: project == scope.project_id && owner == scope.user_id && live,
+                version: row.try_get("version")?,
+                status,
+            });
+            continue;
+        }
         let stored: i8 = row.try_get("visibility")?;
         ok &= project == scope.project_id && owner == scope.user_id && status == ACCEPTED && live;
         same_visibility &= stored == visibility as i8;
@@ -133,7 +181,7 @@ pub async fn lock_targets(
     if !same_visibility {
         return Err(Status::invalid_argument(VISIBILITY_REFUSED).into());
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Flip each target to SUPERSEDED, guarded on ACCEPTED: zero rows fails.

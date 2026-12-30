@@ -14,7 +14,10 @@
 //! inside a transaction. [`Held`] closes such a connection instead.
 //!
 //! **ADR-1616.** Error 1213 runs the whole transaction again, at most
-//! `DEADLOCK_RETRIES` (3) times, then answers `UNAVAILABLE`.
+//! `DEADLOCK_RETRIES` (3) times, then answers `UNAVAILABLE`. Error 1020 (a
+//! locking read of a row that changed after the snapshot, ADR-1884) takes the
+//! same path: a create that loses a race to a transition reads the target
+//! again and answers `FAILED_PRECONDITION`, never `INTERNAL`.
 
 use std::time::Duration;
 
@@ -25,7 +28,7 @@ use yadgar_dial::{Deadline, DEADLINE_MARGIN};
 use yadgar_store::idem::IdemError;
 use yadgar_store::sqlstate::DEADLOCK_RETRIES;
 
-use crate::sql::status::{deadlocked, internal};
+use crate::sql::status::{deadlocked, internal, snapshot_conflict};
 
 /// One connection out of `pool`, waited for no longer than the caller can
 /// still use it. When the caller's deadline does not bind, the acquire is
@@ -89,7 +92,9 @@ impl Drop for Held {
 
 /// Why one attempt at a write transaction failed.
 pub enum Fail {
-    /// Error 1213: the engine rolled the transaction back; it may run again.
+    /// Error 1213, or error 1020 under snapshot isolation: the engine rolled
+    /// the transaction back, or refused its stale read; it may run again on a
+    /// fresh snapshot. Both share one budget (ADR-1616, ADR-1884).
     Deadlock(sqlx::Error),
     /// The call's answer.
     Answer(Status),
@@ -97,7 +102,7 @@ pub enum Fail {
 
 impl From<sqlx::Error> for Fail {
     fn from(e: sqlx::Error) -> Self {
-        if deadlocked(&e) {
+        if deadlocked(&e) || snapshot_conflict(&e) {
             Fail::Deadlock(e)
         } else {
             Fail::Answer(internal(e))

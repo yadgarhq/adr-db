@@ -5,8 +5,8 @@
 //! reaches this store only over gRPC — never by opening a connection of its own.
 //!
 //! Stage S2 of `plans/the-adr-module.md` built boot, TLS, the schema and the
-//! service stubs. Stage S3 serves `CreateAdr` and `GetAdr`; S4 and S5 serve
-//! the other four.
+//! service stubs. Stage S3 serves `CreateAdr` and `GetAdr`, S4 `ListAdrs`, and S5
+//! `TransitionAdr`, `UpdateAdr` and `DeleteAdr`.
 
 #![forbid(unsafe_code)]
 

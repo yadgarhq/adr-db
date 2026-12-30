@@ -16,9 +16,11 @@ D70 (how the protos get here).
 `PROTO_VERSION`. It declares six RPCs: `CreateAdr`, `UpdateAdr`, `GetAdr`,
 `ListAdrs`, `DeleteAdr` and `TransitionAdr`.
 
-**At stage S2 every RPC answers `UNIMPLEMENTED`.** Stage S3 serves `CreateAdr`
-and `GetAdr`. Stage S4 serves `ListAdrs`. Stage S5 serves `TransitionAdr`,
-`UpdateAdr` and `DeleteAdr`.
+**All six RPCs are served.** Stage S3 serves `CreateAdr` and `GetAdr`. Stage S4
+serves `ListAdrs`. Stage S5 serves `TransitionAdr`, `UpdateAdr` and `DeleteAdr`:
+PROPOSED to ACCEPTED or REJECTED only, edits and soft deletes of PROPOSED
+records only, and every write by the record's owner alone (ADR-1649,
+ADR-1650).
 
 ## The schema
 
