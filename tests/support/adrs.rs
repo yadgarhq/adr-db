@@ -279,3 +279,38 @@ pub fn write_configuration_line(booted: &mut super::Booted) -> String {
     booted.wait_for_exit("after SIGTERM", super::MARGIN);
     line
 }
+
+/// One `ListAdrs` that may fail.
+pub async fn try_list(db: &AdrDb, req: ListAdrsRequest) -> Result<ListAdrsResponse, Status> {
+    db.list_adrs(Request::new(req))
+        .await
+        .map(|r| r.into_inner())
+}
+
+/// A list request for `scope` with every filter unset.
+pub fn list_req(scope: Scope) -> ListAdrsRequest {
+    ListAdrsRequest {
+        scope: Some(scope),
+        ..Default::default()
+    }
+}
+
+/// One `ListAdrs` that must succeed.
+pub async fn list(db: &AdrDb, req: ListAdrsRequest) -> ListAdrsResponse {
+    try_list(db, req).await.expect("list")
+}
+
+/// The ids of a FULL page, in the order returned.
+pub fn ids(page: &ListAdrsResponse) -> Vec<String> {
+    page.adrs
+        .iter()
+        .map(|a| a.meta.as_ref().expect("meta").id.clone())
+        .collect()
+}
+
+/// The ids of a SUMMARY page, in the order returned.
+pub fn summary_ids(page: &ListAdrsResponse) -> Vec<String> {
+    page.summaries.iter().map(|s| s.id.clone()).collect()
+}
+
+pub const SUMMARY: i32 = AdrListView::Summary as i32;

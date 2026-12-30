@@ -1,6 +1,6 @@
-//! Every RPC of `AdrDbService` that S3 does not serve answers `UNIMPLEMENTED`
-//! (stage S2, criterion 8). S3 replaced the `CreateAdr` and `GetAdr` stubs;
-//! S4 and S5 replace the other four.
+//! Every RPC of `AdrDbService` that S4 does not serve answers `UNIMPLEMENTED`
+//! (stage S2, criterion 8). S3 replaced the `CreateAdr` and `GetAdr` stubs, and
+//! S4 the `ListAdrs` stub; S5 replaces the other three.
 //!
 //! The server under test is the generated `AdrDbServiceServer` around
 //! `AdrDb`, the same pair `main` serves, on a real socket. The client
@@ -75,11 +75,6 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
             call::<_, UpdateAdrResponse>(ch, "UpdateAdr", UpdateAdrRequest::default()).await,
         ),
         (
-            "ListAdrs",
-            "S4",
-            call::<_, ListAdrsResponse>(ch, "ListAdrs", ListAdrsRequest::default()).await,
-        ),
-        (
             "DeleteAdr",
             "S5",
             call::<_, DeleteAdrResponse>(ch, "DeleteAdr", DeleteAdrRequest::default()).await,
@@ -94,10 +89,10 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
 }
 
 #[tokio::test]
-async fn the_four_rpcs_s3_does_not_serve_answer_unimplemented() {
+async fn the_three_rpcs_s4_does_not_serve_answer_unimplemented() {
     let ch = serve().await;
     let answers = answers(&ch).await;
-    assert_eq!(answers.len(), 4, "six RPCs, two served from S3");
+    assert_eq!(answers.len(), 3, "six RPCs, three served from S4");
     for (method, stage, (code, message)) in answers {
         assert_eq!(code, Code::Unimplemented, "{method}: {message}");
         assert!(
