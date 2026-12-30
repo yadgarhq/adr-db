@@ -11,7 +11,13 @@
 #![allow(dead_code)]
 
 use sqlx::{Connection, MySqlPool};
+use yadgar_adr_db::boot::{ProjectArm, Seed, WriteConfig};
 use yadgar_adr_db::{schema, service::AdrDb};
+
+// The adr helpers the S3 suites share: scopes, records and the RPC calls.
+mod adrs;
+#[allow(unused_imports)]
+pub use adrs::*;
 
 /// The prefix `.fleet-test-db.json` declares, read from the file rather than
 /// restated, so the guard and the declaration cannot drift apart.
@@ -63,10 +69,17 @@ fn base() -> String {
     }
 }
 
+/// The configuration every fixture runs unless a test says otherwise: seed 1,
+/// and the PROJECT arm on (the S3 preamble: "every criterion runs enforcing").
+pub const ENFORCING_SEED_1: WriteConfig = WriteConfig {
+    seed: Seed::At(1),
+    arm: ProjectArm::On,
+};
+
 /// A service and the pool behind it, dropped and recreated per test.
 ///
-/// The POOL is exposed deliberately: the S2 schema assertions reach the tables
-/// directly, because no S2 RPC writes a row.
+/// The POOL is exposed deliberately: the schema assertions and the S3 counts
+/// reach the tables directly.
 pub struct World {
     pub db: AdrDb,
     pub pool: MySqlPool,
@@ -102,9 +115,33 @@ impl World {
                 .await
                 .expect("migrate");
         Self {
-            db: AdrDb::new(pool.clone()),
+            db: AdrDb::new(pool.clone(), ENFORCING_SEED_1),
             pool,
             applied,
+        }
+    }
+
+    /// A second service on the same pool, with its own seed and arm: a pod
+    /// with another configuration against the same store.
+    pub fn with(&self, config: WriteConfig) -> AdrDb {
+        AdrDb::new(self.pool.clone(), config)
+    }
+
+    /// A fresh database behind a pool of ONE connection that waits at most
+    /// `acquire_timeout`, so a test can hold the pool (`tests/deadline.rs`).
+    pub async fn exhaustible(name: &str, acquire_timeout: std::time::Duration) -> Self {
+        let migrated = Self::fresh(name).await;
+        migrated.pool.close().await;
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(acquire_timeout)
+            .connect(&format!("{}/{name}", base()))
+            .await
+            .expect("pool");
+        Self {
+            db: AdrDb::new(pool.clone(), ENFORCING_SEED_1),
+            pool,
+            applied: migrated.applied,
         }
     }
 }
@@ -311,6 +348,14 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
         (
             "LISTEN_MAX_CONNECTION_AGE_SECS".to_string(),
             "1800".to_string(),
+        ),
+        // THE TWO S3 KNOBS (AO1, AO2): no default, so the binary refuses to
+        // boot without them. `tests/boot_seed.rs` and
+        // `tests/boot_validation.rs` override them.
+        ("ADR_NUMBER_SEED".to_string(), "1".to_string()),
+        (
+            "PROJECT_VALIDATION_ORG_GRANTS".to_string(),
+            "enforcing".to_string(),
         ),
     ]
 }

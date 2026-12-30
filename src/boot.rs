@@ -442,7 +442,11 @@ pub enum BootError {
     },
 }
 
+mod knobs;
 mod lock;
+pub use knobs::{
+    number_seed, project_arm, write_config, ProjectArm, Seed, WriteConfig, SEED_CHART_KEY,
+};
 pub use lock::{migration_lock, MIGRATION_LOCK_TIMEOUT_CHART_KEY, MIGRATION_LOCK_TIMEOUT_KEY};
 
 #[cfg(test)]

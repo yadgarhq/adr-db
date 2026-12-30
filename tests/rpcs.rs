@@ -1,5 +1,6 @@
-//! Every RPC of `AdrDbService` answers `UNIMPLEMENTED` (stage S2, criterion 8).
-//! S3, S4 and S5 replace the stubs one by one.
+//! Every RPC of `AdrDbService` that S3 does not serve answers `UNIMPLEMENTED`
+//! (stage S2, criterion 8). S3 replaced the `CreateAdr` and `GetAdr` stubs;
+//! S4 and S5 replace the other four.
 //!
 //! The server under test is the generated `AdrDbServiceServer` around
 //! `AdrDb`, the same pair `main` serves, on a real socket. The client
@@ -13,6 +14,7 @@ use tonic::codegen::http::uri::PathAndQuery;
 use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Code, Request};
 use tonic_prost::ProstCodec;
+use yadgar_adr_db::boot::{ProjectArm, Seed, WriteConfig};
 use yadgar_adr_db::pb::yadgar::adr::v1::adr_db_service_server::AdrDbServiceServer;
 use yadgar_adr_db::pb::yadgar::adr::v1::*;
 use yadgar_adr_db::service::AdrDb;
@@ -30,7 +32,13 @@ async fn serve() -> Channel {
         .expect("a lazy pool never connects");
     tokio::spawn(
         Server::builder()
-            .add_service(AdrDbServiceServer::new(AdrDb::new(pool)))
+            .add_service(AdrDbServiceServer::new(AdrDb::new(
+                pool,
+                WriteConfig {
+                    seed: Seed::Unseeded,
+                    arm: ProjectArm::Off,
+                },
+            )))
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     Endpoint::from_shared(format!("http://{addr}"))
@@ -62,19 +70,9 @@ where
 async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String))> {
     vec![
         (
-            "CreateAdr",
-            "S3",
-            call::<_, CreateAdrResponse>(ch, "CreateAdr", CreateAdrRequest::default()).await,
-        ),
-        (
             "UpdateAdr",
             "S5",
             call::<_, UpdateAdrResponse>(ch, "UpdateAdr", UpdateAdrRequest::default()).await,
-        ),
-        (
-            "GetAdr",
-            "S3",
-            call::<_, GetAdrResponse>(ch, "GetAdr", GetAdrRequest::default()).await,
         ),
         (
             "ListAdrs",
@@ -96,10 +94,10 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
 }
 
 #[tokio::test]
-async fn all_six_rpcs_answer_unimplemented() {
+async fn the_four_rpcs_s3_does_not_serve_answer_unimplemented() {
     let ch = serve().await;
     let answers = answers(&ch).await;
-    assert_eq!(answers.len(), 6, "AdrDbService declares six RPCs");
+    assert_eq!(answers.len(), 4, "six RPCs, two served from S3");
     for (method, stage, (code, message)) in answers {
         assert_eq!(code, Code::Unimplemented, "{method}: {message}");
         assert!(

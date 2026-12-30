@@ -755,3 +755,60 @@ value checks, like the `server.limits` ones above.
       $cap $headroom) }}
 {{- end }}
 {{- end }}
+
+{{/*
+ADR S3 CONTRACT: `numberSeed` IS REQUIRED (ADR-1636, ADR-1651, AO1).
+
+It renders ADR_NUMBER_SEED, which the binary reads with no default (ADR-0569)
+and refuses to boot without. It is the string `unseeded` or a whole number from
+1 to 4294967295, the width of `adr_counter.next_number`. A values file decodes a
+number as float64 and `--set` as int64; `--set-string` gives digits as a string.
+Every shape is checked here, so a typo cannot crashloop the pod.
+*/}}
+{{- $seed := .Values.numberSeed }}
+{{- $seedOk := false }}
+{{- if kindIs "string" $seed }}
+{{- if eq $seed "unseeded" }}
+{{- $seedOk = true }}
+{{- else if regexMatch "^[1-9][0-9]{0,9}$" $seed }}
+{{- $seedOk = le (atoi $seed) 4294967295 }}
+{{- end }}
+{{- else if or (kindIs "float64" $seed) (kindIs "int64" $seed) (kindIs "int" $seed) }}
+{{- $f := float64 $seed }}
+{{- $seedOk = and (eq $f (floor $f)) (ge $f 1.0) (le $f 4294967295.0) }}
+{{- end }}
+{{- if not $seedOk }}
+{{- fail (printf (join "" (list
+      "adr-db: `numberSeed` must be \"unseeded\" or a whole number from 1 to 4294967295, "
+      "and is %s. It has no default: write `unseeded` until the cutover (ADR-1651), then the "
+      "first ADR number this estate hands out."))
+      (toJson $seed)) }}
+{{- end }}
+
+{{/*
+ADR S3 CONTRACT: `projectValidation.orgGrants` IS REQUIRED (ADR-1672, AO2), as
+memory-db's and wiki-db's.
+
+It renders PROJECT_VALIDATION_ORG_GRANTS, which the binary reads with no
+default and refuses to boot without. It states what the GATEWAY's
+`projectValidation.orgGrants` states: adr-db serves the PROJECT read arm only
+when it is `enforcing`. There is no `mode` key (yaadgaar #1170, ADR-1785:
+project validation always enforces); the schema closes the block, so a stated
+`mode` is refused there.
+*/}}
+{{- if not (kindIs "map" .Values.projectValidation) }}
+{{- fail (join "" (list
+      "adr-db: `projectValidation` is absent or not a map. Write "
+      "`projectValidation.orgGrants`, \"counting\" or \"enforcing\", as the "
+      "gateway's chart states it (AO2). It has no default: the PROJECT read "
+      "arm is on only when it is \"enforcing\".")) }}
+{{- else }}
+{{- $value := $.Values.projectValidation.orgGrants }}
+{{- if not (has $value (list "counting" "enforcing")) }}
+{{- fail (printf (join "" (list
+      "adr-db: `projectValidation.orgGrants` must be \"counting\" or \"enforcing\" "
+      "and is %s. State what the gateway's `projectValidation.orgGrants` states; it "
+      "has no default (AO2)."))
+      (toJson $value)) }}
+{{- end }}
+{{- end }}

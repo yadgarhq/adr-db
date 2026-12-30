@@ -352,6 +352,21 @@ spec:
               value: {{ .Values.server.limits.maxHeaderListBytes | int64 | quote }}
             - name: LISTEN_MAX_CONNECTION_AGE_SECS
               value: {{ .Values.server.limits.maxConnectionAgeSeconds | int64 | quote }}
+            # THE ESTATE NUMBER SEED (ADR-1651, AO1), RENDERED UNCONDITIONALLY:
+            # the binary reads it with no default. A string (`unseeded`, or
+            # digits from `--set-string`) renders as written; a number renders
+            # `| int64`, because a values FILE decodes 1614000 as float64 and
+            # `quote` would print it as "1.614e+06". `templates/render-checks.yaml`
+            # refuses anything else by name before this renders.
+            - name: ADR_NUMBER_SEED
+              value: {{ ternary .Values.numberSeed (.Values.numberSeed | int64 | toString) (kindIs "string" .Values.numberSeed) | quote }}
+            {{- if kindIs "map" .Values.projectValidation }}
+            # THE PROJECT READ ARM'S KNOB (ADR-1672, AO2), as memory-db's. The
+            # arm is on only when it is `enforcing`. There is no `mode` knob
+            # (yaadgaar #1170, ADR-1785).
+            - name: PROJECT_VALIDATION_ORG_GRANTS
+              value: {{ .Values.projectValidation.orgGrants | quote }}
+            {{- end }}
           volumeMounts:
             # THE CONFIGURATION REPOSITORY'S SHARED CONFIGMAP (ADR-0569,
             # ADR-0570, step 2a): the knobs every service reads.

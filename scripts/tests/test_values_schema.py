@@ -92,6 +92,11 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
+    # adr S3 (AO1, AO2, ADR-1651): the binary reads ADR_NUMBER_SEED and
+    # PROJECT_VALIDATION_ORG_GRANTS with no default. There is no `mode`
+    # (yaadgaar #1170, ADR-1785).
+    ("numberSeed",),
+    ("projectValidation", "orgGrants"),
 }
 
 # THE TWO MESSAGE SHAPES MEASURED: 3.20.2 and 4.3.0 (this builder's own pair,
@@ -407,7 +412,11 @@ def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None
     """`chart/ci/values.yaml` states `clientAuth: "off"`, so absence is made
     here by rendering WITHOUT that baseline — the same bare render an adopter
     who never set the key performs."""
-    values = overlay("tls:\n  enabled: true\n", tmp_path)
+    values = overlay(
+        'tls:\n  enabled: true\nnumberSeed: "unseeded"\n'
+        'projectValidation:\n  orgGrants: "counting"\n',
+        tmp_path,
+    )
     assert_schema_refuses_client_auth(
         helm("template", "adr-db", str(CHART), "--values", str(values))
     )
@@ -423,16 +432,25 @@ def test_tls_client_auth_each_mode_passes_the_schema(tmp_path: Path) -> None:
         assert result.returncode == 0, (mode, result.stderr)
 
 
-def lint(chart: Path) -> subprocess.CompletedProcess[str]:
+# adr S3's three root knobs (AO1, AO2) have no default either. The two bare-lint
+# cases below state them, so that `tls` stays the only block the schema finds
+# missing and those cases keep measuring what `tls`'s `required` buys.
+S3_KNOBS = (
+    "--set", "numberSeed=unseeded",
+    "--set", "projectValidation.orgGrants=counting",
+)
+
+
+def lint(chart: Path, *extra: str) -> subprocess.CompletedProcess[str]:
     binary = shutil.which("helm")
     assert binary
     return subprocess.run(
-        [binary, "lint", "--strict", str(chart)], capture_output=True, text=True
+        [binary, "lint", "--strict", str(chart), *extra], capture_output=True, text=True
     )
 
 
 def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
-    """A bare `helm lint --strict .`, no `-f` at all — what an adopter who has
+    """A bare `helm lint --strict .`, no `-f` at all (only `S3_KNOBS` are set) — what an adopter who has
     not yet read `chart/ci/values.yaml` runs. `values.yaml` ships no default
     for `tls.enabled`, so this is the SHAPE OF THE SCHEMA'S OWN CONTRIBUTION:
     `templates/render-checks.yaml`'s `fail` logs as INFO under `lint` (helm
@@ -442,7 +460,7 @@ def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
     test's own mutation check — the case stays red either way (see there for
     why), so what it proves is the MESSAGE this schema keyword buys.
     """
-    result = lint(CHART)
+    result = lint(CHART, *S3_KNOBS)
     assert result.returncode != 0, result.stdout
     combined = result.stdout + result.stderr
     # THE STABLE WRAPPER, never the per-leaf phrase: measured identically on
@@ -494,7 +512,7 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path: Path) ->
     schema["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
 
-    result = lint(copy)
+    result = lint(copy, *S3_KNOBS)
     assert result.returncode != 0, (
         "removing `required: [enabled]` from `tls` was expected to STAY red, for "
         f"a worse reason: {result.stdout}{result.stderr}"
@@ -835,7 +853,9 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 # `server.limits` are `type: object`. project-db shipped it first; iam-db and
 # adr-db joined on purpose, so the three census tables agree.
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
-    "": {"required": ["server"]},
+    "": {"required": ["server", "numberSeed", "projectValidation"]},
+    # adr S3 (AO2): memory-db's block shape.
+    "projectValidation": {"type": "object", "required": ["orgGrants"]},
     "database": {
         "type": "object",
         "required": [

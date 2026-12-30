@@ -1,20 +1,25 @@
 //! `AdrDbService`: the RPC surface and its instrumentation.
 //!
-//! STAGE S2: EVERY RPC ANSWERS `UNIMPLEMENTED` (`plans/the-adr-module.md`).
-//! Each handler still starts a `Call` (D67), so the stub is observed like the
-//! RPC that replaces it: S3 serves `CreateAdr` and `GetAdr`, S4 serves
-//! `ListAdrs`, and S5 serves `TransitionAdr`, `UpdateAdr` and `DeleteAdr`.
+//! STAGE S3 SERVES `CreateAdr` AND `GetAdr` (`plans/the-adr-module.md`):
+//! `src/write.rs` and `src/read.rs`. The other four still answer
+//! `UNIMPLEMENTED`: S4 serves `ListAdrs`, and S5 serves `TransitionAdr`,
+//! `UpdateAdr` and `DeleteAdr`. Every handler starts a `Call` (D67), so a stub
+//! is observed like the RPC that replaces it.
 //!
-//! NO CALLER GATE YET. The S2 criteria name none: `networkPolicy.clients`
-//! (`[adr]`) is this stage's only admission rule.
+//! Every handler that takes a connection bounds its pool wait by the caller's
+//! `grpc-timeout` (`Deadline::of`, ADR-1019; `src/txn.rs`).
+//!
+//! NO CALLER GATE: `networkPolicy.clients` (`[adr]`) is the admission rule.
 
 use sqlx::MySqlPool;
 use tonic::{Request, Response, Status};
+use yadgar_dial::Deadline;
 use yadgar_telemetry::estimator::Class;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
+use crate::boot::WriteConfig;
 use crate::pb::yadgar::adr::v1::adr_db_service_server::AdrDbService;
 use crate::pb::yadgar::adr::v1::*;
 use crate::pb::yadgar::common::v1::Scope;
@@ -25,14 +30,16 @@ pub const SERVICE: &str = "adr-db";
 
 pub struct AdrDb {
     pub(crate) pool: MySqlPool,
+    /// The seed and the PROJECT arm, read once at boot (`boot::write_config`).
+    pub(crate) config: WriteConfig,
 }
 
 impl AdrDb {
-    pub fn new(pool: MySqlPool) -> Self {
-        Self { pool }
+    pub fn new(pool: MySqlPool, config: WriteConfig) -> Self {
+        Self { pool, config }
     }
 
-    /// The pool every RPC runs its one transaction on (D5), from S3 on.
+    /// The pool every RPC runs its one transaction on (D5).
     pub fn pool(&self) -> &MySqlPool {
         &self.pool
     }
@@ -52,8 +59,7 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     }
 }
 
-/// What a handler records on success. No stub succeeds; the RPCs that replace
-/// them keep this shape.
+/// What a handler records on success.
 fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
     Outcome {
         status: "OK",
@@ -92,8 +98,16 @@ impl AdrDbService for AdrDb {
         &self,
         request: Request<CreateAdrRequest>,
     ) -> Result<Response<CreateAdrResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
-        stub("CreateAdr", Kind::Write, &req.scope, "S3").await
+        let call = Call::start(SERVICE, "CreateAdr", Kind::Write, tel_scope(&req.scope));
+        call.run(
+            async move { self.create(req, deadline).await },
+            envelope,
+            status_name,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn update_adr(
@@ -108,8 +122,16 @@ impl AdrDbService for AdrDb {
         &self,
         request: Request<GetAdrRequest>,
     ) -> Result<Response<GetAdrResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
-        stub("GetAdr", Kind::Read, &req.scope, "S3").await
+        let call = Call::start(SERVICE, "GetAdr", Kind::Read, tel_scope(&req.scope));
+        call.run(
+            async move { self.get(req, deadline).await },
+            envelope,
+            status_name,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn list_adrs(

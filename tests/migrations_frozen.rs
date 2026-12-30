@@ -14,7 +14,7 @@
 
 use yadgar_adr_db::schema;
 
-const FROZEN: [(u64, &str, &str); 4] = [
+const FROZEN: [(u64, &str, &str); 5] = [
     (
         1,
         "create_adr",
@@ -34,6 +34,13 @@ const FROZEN: [(u64, &str, &str); 4] = [
         4,
         "adr_write_claim",
         "b6282b93107bcd434277beeb55d4e9c950bd813e365df4570cee9fe4f40499d5",
+    ),
+    // S3 (ADR-1882): `ALTER TABLE adr ADD COLUMN fields_sha256 BINARY(32) NULL
+    // DEFAULT NULL`, on one line, as `tests/migration.rs` pins it.
+    (
+        5,
+        "adr_fields_sha256",
+        "2605b56b5270183fbf614ec86cfff6112f86351738ec244fadb6e8ed6bd70797",
     ),
 ];
 
