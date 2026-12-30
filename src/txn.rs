@@ -28,7 +28,7 @@ use yadgar_dial::{Deadline, DEADLINE_MARGIN};
 use yadgar_store::idem::IdemError;
 use yadgar_store::sqlstate::DEADLOCK_RETRIES;
 
-use crate::sql::status::{deadlocked, internal, snapshot_conflict};
+use crate::sql::status::{deadlocked, internal};
 
 /// One connection out of `pool`, waited for no longer than the caller can
 /// still use it. When the caller's deadline does not bind, the acquire is
@@ -102,7 +102,7 @@ pub enum Fail {
 
 impl From<sqlx::Error> for Fail {
     fn from(e: sqlx::Error) -> Self {
-        if deadlocked(&e) || snapshot_conflict(&e) {
+        if deadlocked(&e) {
             Fail::Deadlock(e)
         } else {
             Fail::Answer(internal(e))
