@@ -1,9 +1,8 @@
 //! `AdrDbService`: the RPC surface and its instrumentation.
 //!
-//! STAGE S3 SERVES `CreateAdr` AND `GetAdr` (`plans/the-adr-module.md`):
-//! `src/write.rs` and `src/read.rs`. The other four still answer
-//! `UNIMPLEMENTED`: S4 serves `ListAdrs`, and S5 serves `TransitionAdr`,
-//! `UpdateAdr` and `DeleteAdr`. Every handler starts a `Call` (D67), so a stub
+//! STAGE S4 SERVES `CreateAdr`, `GetAdr` AND `ListAdrs` (`plans/the-adr-module.md`):
+//! `src/write.rs` and `src/read.rs`. The other three still answer
+//! `UNIMPLEMENTED`: S5 serves `TransitionAdr`, `UpdateAdr` and `DeleteAdr`. Every handler starts a `Call` (D67), so a stub
 //! is observed like the RPC that replaces it.
 //!
 //! Every handler that takes a connection bounds its pool wait by the caller's
@@ -138,8 +137,16 @@ impl AdrDbService for AdrDb {
         &self,
         request: Request<ListAdrsRequest>,
     ) -> Result<Response<ListAdrsResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
-        stub("ListAdrs", Kind::Read, &req.scope, "S4").await
+        let call = Call::start(SERVICE, "ListAdrs", Kind::Read, tel_scope(&req.scope));
+        call.run(
+            async move { self.list(req, deadline).await },
+            envelope,
+            status_name,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn delete_adr(
