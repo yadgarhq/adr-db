@@ -1,0 +1,159 @@
+//! The number and the supersede targets, inside the create transaction.
+//!
+//! **THE COUNTER (ADR-1636, ADR-1651, AO1).** One row for the estate. Seeded:
+//! `INSERT ... ON DUPLICATE KEY UPDATE`, so the seed acts only on the INSERT
+//! arm. `unseeded`: a plain `UPDATE`; zero rows means no seeded pod has ever
+//! counted, and the create fails `FAILED_PRECONDITION` with nothing written.
+//! Every create takes the row's exclusive lock and holds it to commit, before
+//! any `adr` row lock, so the single row adds no lock cycle.
+//!
+//! **THE TARGETS (the plan's "Lock order").** First a NON-LOCKING read filtered
+//! by project, owner, liveness and ACCEPTED: an id it does not return fails the
+//! call with no locking read, because a `FOR UPDATE` that matches nothing
+//! leaves a gap lock, and one on another project's row makes a lock wait
+//! observable across projects. Then `SELECT ... FOR UPDATE` in ascending id
+//! order and a re-check on the locked rows. The flips come before the edges:
+//! an edge insert's foreign-key check takes a shared lock on its target.
+
+use sqlx::{MySql, Row as _, Transaction};
+use tonic::Status;
+
+use crate::boot::{Seed, SEED_CHART_KEY};
+use crate::pb::yadgar::adr::v1::AdrStatus;
+use crate::pb::yadgar::common::v1::Scope;
+use crate::txn::Fail;
+
+/// One text for a missing, deleted, foreign, not-owned or not-ACCEPTED target.
+pub const TARGET_REFUSED: &str =
+    "a supersedes target is not a live ACCEPTED record of yours in this project";
+
+const ACCEPTED: i8 = AdrStatus::Accepted as i8;
+const SUPERSEDED: i8 = AdrStatus::Superseded as i8;
+
+/// The next estate number, under the counter row's lock.
+pub async fn allocate(tx: &mut Transaction<'_, MySql>, seed: Seed) -> Result<u32, Fail> {
+    match seed {
+        Seed::At(first) => {
+            sqlx::query(
+                "INSERT INTO adr_counter (id, next_number) VALUES (1, ?) \
+                 ON DUPLICATE KEY UPDATE next_number = next_number + 1",
+            )
+            .bind(first)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Seed::Unseeded => {
+            let stepped =
+                sqlx::query("UPDATE adr_counter SET next_number = next_number + 1 WHERE id = 1")
+                    .execute(&mut **tx)
+                    .await?;
+            if stepped.rows_affected() == 0 {
+                return Err(Status::failed_precondition(format!(
+                    "adr-db does not number records yet: {SEED_CHART_KEY} is `unseeded` and no \
+                     seeded pod has counted. The cutover sets {SEED_CHART_KEY} (ADR-1651)."
+                ))
+                .into());
+            }
+        }
+    }
+    let number: u32 = sqlx::query_scalar("SELECT next_number FROM adr_counter WHERE id = 1")
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(number)
+}
+
+fn holes(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+/// Check, then lock, every target. Each must be the caller's own live
+/// ACCEPTED record in `Scope.project_id` (AO3 (a)).
+pub async fn lock_targets(
+    tx: &mut Transaction<'_, MySql>,
+    scope: &Scope,
+    targets: &[String],
+) -> Result<(), Fail> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    // AUDIT: only placeholders and the status number are interpolated.
+    let mut seen = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM adr WHERE id IN ({}) AND project_id = ? AND owner_user_id = ? \
+         AND deleted_at IS NULL AND status = {ACCEPTED}",
+        holes(targets.len())
+    )));
+    for t in targets {
+        seen = seen.bind(t);
+    }
+    let seen = seen
+        .bind(&scope.project_id)
+        .bind(&scope.user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if seen != targets.len() as i64 {
+        return Err(Status::failed_precondition(TARGET_REFUSED).into());
+    }
+    // AUDIT: only placeholders are interpolated.
+    let mut locked = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT project_id, owner_user_id, status, deleted_at IS NULL AS live \
+         FROM adr WHERE id IN ({}) ORDER BY id FOR UPDATE",
+        holes(targets.len())
+    )));
+    for t in targets {
+        locked = locked.bind(t);
+    }
+    let rows = locked.fetch_all(&mut **tx).await?;
+    let mut ok = rows.len() == targets.len();
+    for row in &rows {
+        let project: String = row.try_get("project_id")?;
+        let owner: String = row.try_get("owner_user_id")?;
+        let status: i8 = row.try_get("status")?;
+        let live: bool = row.try_get("live")?;
+        ok &= project == scope.project_id && owner == scope.user_id && status == ACCEPTED && live;
+    }
+    if !ok {
+        return Err(Status::failed_precondition(TARGET_REFUSED).into());
+    }
+    Ok(())
+}
+
+/// Flip each target to SUPERSEDED, guarded on ACCEPTED: zero rows fails.
+pub async fn flip(
+    tx: &mut Transaction<'_, MySql>,
+    scope: &Scope,
+    targets: &[String],
+) -> Result<(), Fail> {
+    let mut sorted: Vec<&String> = targets.iter().collect();
+    sorted.sort_unstable();
+    for target in sorted {
+        // AUDIT: only the two status numbers are interpolated.
+        let flipped = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE adr SET status = {SUPERSEDED}, version = version + 1, updated_by = ? \
+             WHERE id = ? AND status = {ACCEPTED}"
+        )))
+        .bind(&scope.user_id)
+        .bind(target)
+        .execute(&mut **tx)
+        .await?;
+        if flipped.rows_affected() == 0 {
+            return Err(Status::failed_precondition(TARGET_REFUSED).into());
+        }
+    }
+    Ok(())
+}
+
+/// The edges `id -> target`, after the record row exists.
+pub async fn edges(
+    tx: &mut Transaction<'_, MySql>,
+    id: &str,
+    targets: &[String],
+) -> Result<(), Fail> {
+    for target in targets {
+        sqlx::query("INSERT INTO adr_supersedes (adr_id, target_id) VALUES (?, ?)")
+            .bind(id)
+            .bind(target)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}

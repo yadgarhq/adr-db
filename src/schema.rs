@@ -31,6 +31,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         create_adr_supersedes(),
         create_adr_counter(),
         adr_write_claim(),
+        adr_fields_sha256(),
     ])
 }
 
@@ -172,5 +173,23 @@ fn adr_write_claim() -> Migration {
                   PRIMARY KEY (project_id, user_id, idem_key)
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
             .into(),
+    }
+}
+
+/// The digest column (S3, AO8, "The digest"): SHA-256 of the record's
+/// caller-written fields in the canonical form (`src/digest.rs`).
+///
+/// NULLABLE, AND ONE STATEMENT ON ONE LINE. ADR-1882: "Columns that later
+/// stages need and that the plan defers (for example a digest column) are
+/// added later as nullable columns, which E4 admits without a human." The
+/// argocd E4 audit rates an `ADD COLUMN ... NOT NULL` without a literal
+/// default as human-gated. No row predates it (every S2 RPC answered
+/// `UNIMPLEMENTED`), and S3's create writes it in the create transaction, so
+/// no row this code writes holds NULL.
+fn adr_fields_sha256() -> Migration {
+    Migration {
+        version: 5,
+        name: "adr_fields_sha256".into(),
+        sql: "ALTER TABLE adr ADD COLUMN fields_sha256 BINARY(32) NULL DEFAULT NULL".into(),
     }
 }

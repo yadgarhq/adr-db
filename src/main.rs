@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use sqlx::{Connection, MySqlPool};
-use tonic::transport::Server;
+use tonic::{service::Routes, transport::Server};
 use yadgar_lifecycle::{drain_within, Drain, DRAIN_BUDGET};
 use yadgar_store::capability::{Capability, CapabilitySet};
 use yadgar_store::credentials::{CredentialSource, Secret};
@@ -110,6 +110,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tls_inputs,
         schedule,
     } = configure()?;
+    // The seed and the PROJECT arm (S3): after every refusal above, before the engine.
+    let write = boot::write_config(|k| std::env::var(k).ok()).map_err(|e| e.to_string())?;
 
     // 1. PROBE and 2. MIGRATE, in that order and neither optional. The whole of
     //    D7 and of the migration refusal is in `probe_and_migrate`.
@@ -162,10 +164,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
     //
-    // `AdrDbService` is the one service here. At stage S2 every RPC answers
-    // UNIMPLEMENTED; the service holds a clone of `pool` for S3, and this
-    // function closes the pool after the drain.
-    let routes = tonic::service::Routes::new(AdrDbServiceServer::new(AdrDb::new(pool.clone())));
+    // `AdrDbService` is the one service here; this function closes the pool after the drain.
+    let routes = Routes::new(AdrDbServiceServer::new(AdrDb::new(pool.clone(), write)));
 
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serve = server

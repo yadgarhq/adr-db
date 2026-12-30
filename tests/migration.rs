@@ -113,9 +113,9 @@ async fn insert_adr_with_context(
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_4_with_the_four_tables() {
+async fn an_empty_database_boots_to_migration_5_with_the_four_tables() {
     let w = World::fresh("adr_db_migration_boot").await;
-    assert_eq!(w.applied, 4, "migrations 1-4 apply, and no other");
+    assert_eq!(w.applied, 5, "migrations 1-5 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'adr%' \
@@ -128,6 +128,25 @@ async fn an_empty_database_boots_to_migration_4_with_the_four_tables() {
         tables,
         ["adr", "adr_counter", "adr_supersedes", "adr_write"]
     );
+}
+
+/// Migration 5 (S3, ADR-1882): one nullable `ADD COLUMN`, the digest column.
+#[tokio::test]
+async fn migration_5_adds_the_nullable_digest_column_in_one_statement() {
+    let set = yadgar_adr_db::schema::migrations().expect("set");
+    let m5 = set
+        .pending_after(4)
+        .find(|m| m.version == 5)
+        .expect("migration 5");
+    assert_eq!(
+        m5.sql,
+        "ALTER TABLE adr ADD COLUMN fields_sha256 BINARY(32) NULL DEFAULT NULL"
+    );
+    let w = World::fresh("adr_db_migration_five").await;
+    let c = column(&w.pool, "adr", "fields_sha256").await;
+    assert_eq!(c.column_type, "binary(32)");
+    assert_eq!(c.nullable, "YES");
+    assert_eq!(c.default.as_deref().unwrap_or("NULL"), "NULL");
 }
 
 #[tokio::test]

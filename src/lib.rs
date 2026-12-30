@@ -5,14 +5,20 @@
 //! reaches this store only over gRPC — never by opening a connection of its own.
 //!
 //! Stage S2 of `plans/the-adr-module.md` built boot, TLS, the schema and the
-//! service stubs. Stages S3 to S5 serve the six RPCs.
+//! service stubs. Stage S3 serves `CreateAdr` and `GetAdr`; S4 and S5 serve
+//! the other four.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod digest;
+pub mod read;
 pub mod rotate;
 pub mod schema;
 pub mod service;
+pub mod sql;
+pub mod txn;
+pub mod write;
 
 /// Generated from the vendored contract (D16, D70).
 ///
