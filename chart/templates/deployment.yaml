@@ -361,10 +361,9 @@ spec:
             - name: ADR_NUMBER_SEED
               value: {{ ternary .Values.numberSeed (.Values.numberSeed | int64 | toString) (kindIs "string" .Values.numberSeed) | quote }}
             {{- if kindIs "map" .Values.projectValidation }}
-            # THE PROJECT READ ARM'S TWO KNOBS (ADR-1672, AO2), as memory-db's.
-            # The arm is on only when both are `enforcing`.
-            - name: PROJECT_VALIDATION_MODE
-              value: {{ .Values.projectValidation.mode | quote }}
+            # THE PROJECT READ ARM'S KNOB (ADR-1672, AO2), as memory-db's. The
+            # arm is on only when it is `enforcing`. There is no `mode` knob
+            # (yaadgaar #1170, ADR-1785).
             - name: PROJECT_VALIDATION_ORG_GRANTS
               value: {{ .Values.projectValidation.orgGrants | quote }}
             {{- end }}

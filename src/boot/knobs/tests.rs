@@ -47,37 +47,37 @@ fn the_seed_displays_as_the_chart_writes_it() {
 }
 
 #[test]
-fn both_enforcing_turns_the_arm_on() {
-    let on = env(&[(MODE_KEY, "enforcing"), (ORG_GRANTS_KEY, "enforcing")]);
+fn enforcing_turns_the_arm_on() {
+    let on = env(&[(ORG_GRANTS_KEY, "enforcing")]);
     assert_eq!(project_arm(&on).unwrap(), ProjectArm::On);
 }
 
 #[test]
-fn either_counting_turns_the_arm_off() {
-    for pairs in [
-        &[(MODE_KEY, "counting"), (ORG_GRANTS_KEY, "enforcing")],
-        &[(MODE_KEY, "enforcing"), (ORG_GRANTS_KEY, "counting")],
-        &[(MODE_KEY, "counting"), (ORG_GRANTS_KEY, "counting")],
+fn counting_turns_the_arm_off() {
+    let off = env(&[(ORG_GRANTS_KEY, "counting")]);
+    assert_eq!(project_arm(&off).unwrap(), ProjectArm::Off);
+}
+
+#[test]
+fn a_stray_mode_variable_changes_nothing() {
+    // `projectValidation.mode` is removed (yaadgaar #1170, ADR-1785): the arm
+    // follows orgGrants alone, whatever an old environment still carries.
+    for (mode, grants, arm) in [
+        ("counting", "enforcing", ProjectArm::On),
+        ("enforcing", "counting", ProjectArm::Off),
     ] {
-        assert_eq!(project_arm(&env(pairs)).unwrap(), ProjectArm::Off);
+        let pairs: &'static [(&str, &str)] = Box::leak(Box::new([
+            ("PROJECT_VALIDATION_MODE", mode),
+            (ORG_GRANTS_KEY, grants),
+        ]));
+        assert_eq!(project_arm(&env(pairs)).unwrap(), arm);
     }
 }
 
 #[test]
 fn an_absent_empty_or_unknown_value_refuses_naming_the_variable_and_the_chart_key() {
     for bad in [None, Some(""), Some("open"), Some("Enforcing")] {
-        let mode_env = move |key: &str| match key {
-            MODE_KEY => bad.map(String::from),
-            ORG_GRANTS_KEY => Some("enforcing".into()),
-            _ => None,
-        };
-        let err = project_arm(&mode_env).unwrap_err().to_string();
-        assert!(
-            err.contains(MODE_KEY) && err.contains(MODE_CHART_KEY),
-            "{bad:?}: {err}"
-        );
         let grants_env = move |key: &str| match key {
-            MODE_KEY => Some("enforcing".into()),
             ORG_GRANTS_KEY => bad.map(String::from),
             _ => None,
         };

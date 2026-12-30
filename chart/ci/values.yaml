@@ -30,11 +30,9 @@ tls:
   enabled: true
   clientAuth: "off"
 #
-# numberSeed and projectValidation: adr S3 (AO1, AO2) gives ADR_NUMBER_SEED,
-# PROJECT_VALIDATION_MODE and PROJECT_VALIDATION_ORG_GRANTS no default, and the
-# schema requires them. `unseeded` and `counting` are the safe direction: no
+# numberSeed and projectValidation: adr S3 (AO1, AO2) gives ADR_NUMBER_SEED and
+# PROJECT_VALIDATION_ORG_GRANTS no default, and the schema requires them. `unseeded` and `counting` are the safe direction: no
 # create is numbered, and a PROJECT ADR reads as owner-only.
 numberSeed: "unseeded"
 projectValidation:
-  mode: "counting"
   orgGrants: "counting"

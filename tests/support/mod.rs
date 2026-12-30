@@ -349,14 +349,10 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
             "LISTEN_MAX_CONNECTION_AGE_SECS".to_string(),
             "1800".to_string(),
         ),
-        // THE THREE S3 KNOBS (AO1, AO2): no default, so the binary refuses to
+        // THE TWO S3 KNOBS (AO1, AO2): no default, so the binary refuses to
         // boot without them. `tests/boot_seed.rs` and
         // `tests/boot_validation.rs` override them.
         ("ADR_NUMBER_SEED".to_string(), "1".to_string()),
-        (
-            "PROJECT_VALIDATION_MODE".to_string(),
-            "enforcing".to_string(),
-        ),
         (
             "PROJECT_VALIDATION_ORG_GRANTS".to_string(),
             "enforcing".to_string(),

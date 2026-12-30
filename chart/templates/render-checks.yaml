@@ -786,29 +786,29 @@ Every shape is checked here, so a typo cannot crashloop the pod.
 {{- end }}
 
 {{/*
-ADR S3 CONTRACT: `projectValidation.mode` AND `projectValidation.orgGrants`
-ARE REQUIRED (ADR-1672, AO2), as memory-db's.
+ADR S3 CONTRACT: `projectValidation.orgGrants` IS REQUIRED (ADR-1672, AO2), as
+memory-db's and wiki-db's.
 
-They render PROJECT_VALIDATION_MODE and PROJECT_VALIDATION_ORG_GRANTS, which the
-binary reads with no default and refuses to boot without. Each states what the
-GATEWAY's key of the same name states: adr-db serves the PROJECT read arm only
-when both are `enforcing`.
+It renders PROJECT_VALIDATION_ORG_GRANTS, which the binary reads with no
+default and refuses to boot without. It states what the GATEWAY's
+`projectValidation.orgGrants` states: adr-db serves the PROJECT read arm only
+when it is `enforcing`. There is no `mode` key (yaadgaar #1170, ADR-1785:
+project validation always enforces); the schema closes the block, so a stated
+`mode` is refused there.
 */}}
 {{- if not (kindIs "map" .Values.projectValidation) }}
 {{- fail (join "" (list
       "adr-db: `projectValidation` is absent or not a map. Write "
-      "`projectValidation.mode` and `projectValidation.orgGrants`, each \"counting\" "
-      "or \"enforcing\", as the gateway's chart states them (AO2). They have no "
-      "default: the PROJECT read arm is on only when both are \"enforcing\".")) }}
+      "`projectValidation.orgGrants`, \"counting\" or \"enforcing\", as the "
+      "gateway's chart states it (AO2). It has no default: the PROJECT read "
+      "arm is on only when it is \"enforcing\".")) }}
 {{- else }}
-{{- range $key := list "mode" "orgGrants" }}
-{{- $value := index $.Values.projectValidation $key }}
+{{- $value := $.Values.projectValidation.orgGrants }}
 {{- if not (has $value (list "counting" "enforcing")) }}
 {{- fail (printf (join "" (list
-      "adr-db: `projectValidation.%s` must be \"counting\" or \"enforcing\" "
-      "and is %s. State what the gateway's `projectValidation.%s` states; it "
+      "adr-db: `projectValidation.orgGrants` must be \"counting\" or \"enforcing\" "
+      "and is %s. State what the gateway's `projectValidation.orgGrants` states; it "
       "has no default (AO2)."))
-      $key (toJson $value) $key) }}
-{{- end }}
+      (toJson $value)) }}
 {{- end }}
 {{- end }}

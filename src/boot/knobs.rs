@@ -1,4 +1,4 @@
-//! The three knobs the write and read paths take from the chart (stage S3).
+//! The two knobs the write and read paths take from the chart (stage S3).
 //!
 //! **THE NUMBER SEED (ADR-1636, ADR-1651, AO1).** `numberSeed` renders
 //! `ADR_NUMBER_SEED`. It is the literal `unseeded` or a whole number from 1 to
@@ -8,16 +8,17 @@
 //! declared state: every create fails `FAILED_PRECONDITION` until a seeded pod
 //! has written the counter row.
 //!
-//! **THE PROJECT ARM (ADR-1672, AO2).** `projectValidation.mode` and
-//! `projectValidation.orgGrants` render `PROJECT_VALIDATION_MODE` and
-//! `PROJECT_VALIDATION_ORG_GRANTS`, each `counting` or `enforcing`, with no
-//! default. adr-db reads no membership table: a PROJECT record is readable by
-//! the members of its project only because the gateway refuses a caller who is
-//! not a member. The gateway enforces that only when both of its keys are
-//! `enforcing`, so the arm is on only when both of this chart's keys say so.
-//! memory-db's `src/project_arm.rs` is the pattern.
+//! **THE PROJECT ARM (ADR-1672, AO2).** `projectValidation.orgGrants` renders
+//! `PROJECT_VALIDATION_ORG_GRANTS`, `counting` or `enforcing`, with no default.
+//! adr-db reads no membership table: a PROJECT record is readable by the
+//! members of its project only because the gateway refuses a caller who is not
+//! a member. Project validation always enforces membership (ADR-1785, yaadgaar
+//! #1170), so there is no `mode` knob. The gateway checks org grants only when
+//! its `orgGrants` is `enforcing`, so the arm is on only when this chart's
+//! `orgGrants` says so. memory-db's and wiki-db's `src/project_arm.rs` are the
+//! pattern.
 //!
-//! The boot log carries all three values ([`write_config`]).
+//! The boot log carries both values ([`write_config`]).
 
 use super::{env_required_named, BootError};
 
@@ -28,9 +29,6 @@ pub const SEED_CHART_KEY: &str = "numberSeed";
 /// The seed's sentinel for ADR-1651's "unset".
 pub const UNSEEDED: &str = "unseeded";
 
-/// The chart's `projectValidation.mode`.
-pub const MODE_KEY: &str = "PROJECT_VALIDATION_MODE";
-pub const MODE_CHART_KEY: &str = "projectValidation.mode";
 /// The chart's `projectValidation.orgGrants`.
 pub const ORG_GRANTS_KEY: &str = "PROJECT_VALIDATION_ORG_GRANTS";
 pub const ORG_GRANTS_CHART_KEY: &str = "projectValidation.orgGrants";
@@ -56,9 +54,9 @@ impl std::fmt::Display for Seed {
 /// The PROJECT read arm, on or off for the life of the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectArm {
-    /// Both knobs state `enforcing`: a PROJECT record reads inside its project.
+    /// `orgGrants` states `enforcing`: a PROJECT record reads inside its project.
     On,
-    /// Either knob states `counting`: a PROJECT record reads as owner-only.
+    /// `orgGrants` states `counting`: a PROJECT record reads as owner-only.
     Off,
 }
 
@@ -97,23 +95,20 @@ pub fn number_seed(env: &impl Fn(&str) -> Option<String>) -> Result<Seed, BootEr
     })
 }
 
-/// Read both `projectValidation` knobs. On only when BOTH state `enforcing`.
+/// Read `projectValidation.orgGrants`. On only when it states `enforcing`.
 pub fn project_arm(env: &impl Fn(&str) -> Option<String>) -> Result<ProjectArm, BootError> {
-    Ok(validation(env)?.2)
+    Ok(validation(env)?.1)
 }
 
-/// Both knobs as read, and the arm they make.
-fn validation(
-    env: &impl Fn(&str) -> Option<String>,
-) -> Result<(String, String, ProjectArm), BootError> {
-    let mode = mode_value(env, MODE_KEY, MODE_CHART_KEY)?;
+/// The knob as read, and the arm it makes.
+fn validation(env: &impl Fn(&str) -> Option<String>) -> Result<(String, ProjectArm), BootError> {
     let grants = mode_value(env, ORG_GRANTS_KEY, ORG_GRANTS_CHART_KEY)?;
-    let arm = if mode == "enforcing" && grants == "enforcing" {
+    let arm = if grants == "enforcing" {
         ProjectArm::On
     } else {
         ProjectArm::Off
     };
-    Ok((mode, grants, arm))
+    Ok((grants, arm))
 }
 
 /// One knob, which must be `counting` or `enforcing`.
@@ -132,13 +127,12 @@ fn mode_value(
     }
 }
 
-/// All three, logged once at boot so the values are answerable from the log.
+/// Both, logged once at boot so the values are answerable from the log.
 pub fn write_config(env: impl Fn(&str) -> Option<String>) -> Result<WriteConfig, BootError> {
     let seed = number_seed(&env)?;
-    let (mode, grants, arm) = validation(&env)?;
+    let (grants, arm) = validation(&env)?;
     tracing::info!(
         number_seed = %seed,
-        project_validation_mode = %mode,
         project_validation_org_grants = %grants,
         project_arm = arm.is_on(),
         "adr-db write configuration"

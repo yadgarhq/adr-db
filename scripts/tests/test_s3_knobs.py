@@ -1,5 +1,6 @@
-"""adr S3's three chart knobs (AO1, AO2, ADR-1651): `numberSeed`,
-`projectValidation.mode` and `projectValidation.orgGrants`.
+"""adr S3's two chart knobs (AO1, AO2, ADR-1651): `numberSeed` and
+`projectValidation.orgGrants`. `projectValidation.mode` is removed (yaadgaar
+#1170, ADR-1785): the schema closes the block, so a stated `mode` is refused.
 
 Each is required with no default and renders one environment variable the
 binary reads with no default. The render check refuses every other value by
@@ -46,12 +47,12 @@ def env(stdout: str) -> dict[str, str]:
     return {e["name"]: e.get("value") for e in container["env"]}
 
 
-def test_the_ci_values_render_all_three(tmp_path: Path) -> None:
+def test_the_ci_values_render_both(tmp_path: Path) -> None:
     result = render(tmp_path)
     assert result.returncode == 0, result.stderr
     rendered = env(result.stdout)
     assert rendered["ADR_NUMBER_SEED"] == "unseeded"
-    assert rendered["PROJECT_VALIDATION_MODE"] == "counting"
+    assert "PROJECT_VALIDATION_MODE" not in rendered
     assert rendered["PROJECT_VALIDATION_ORG_GRANTS"] == "counting"
 
 
@@ -72,25 +73,25 @@ def test_any_other_seed_is_refused_naming_the_key(tmp_path: Path, value) -> None
     assert "numberSeed" in result.stderr, result.stderr
 
 
-@pytest.mark.parametrize("key", ["mode", "orgGrants"])
 @pytest.mark.parametrize("value", ["enforcing", "counting"])
-def test_each_validation_value_renders(tmp_path: Path, key: str, value: str) -> None:
-    other = {"mode": "counting", "orgGrants": "counting"}
-    other[key] = value
-    result = render(tmp_path, {"projectValidation": other})
+def test_each_validation_value_renders(tmp_path: Path, value: str) -> None:
+    result = render(tmp_path, {"projectValidation": {"orgGrants": value}})
     assert result.returncode == 0, result.stderr
-    variable = "PROJECT_VALIDATION_MODE" if key == "mode" else "PROJECT_VALIDATION_ORG_GRANTS"
-    assert env(result.stdout)[variable] == value
+    assert env(result.stdout)["PROJECT_VALIDATION_ORG_GRANTS"] == value
 
 
-@pytest.mark.parametrize("key", ["mode", "orgGrants"])
 @pytest.mark.parametrize("value", [None, "", "open", "Enforcing"])
-def test_any_other_validation_value_is_refused_naming_the_key(tmp_path: Path, key: str, value) -> None:
-    block = {"mode": "counting", "orgGrants": "counting"}
-    block[key] = value
-    result = render(tmp_path, {"projectValidation": block})
-    assert result.returncode != 0, f"{key}={value!r} rendered"
-    assert f"projectValidation.{key}" in result.stderr or key in result.stderr, result.stderr
+def test_any_other_validation_value_is_refused_naming_the_key(tmp_path: Path, value) -> None:
+    result = render(tmp_path, {"projectValidation": {"orgGrants": value}})
+    assert result.returncode != 0, f"orgGrants={value!r} rendered"
+    assert "projectValidation.orgGrants" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("value", ["enforcing", "counting"])
+def test_a_stated_mode_is_refused_by_the_closed_block(tmp_path: Path, value: str) -> None:
+    result = render(tmp_path, {"projectValidation": {"mode": value, "orgGrants": "counting"}})
+    assert result.returncode != 0, "projectValidation.mode rendered"
+    assert "mode" in result.stderr, result.stderr
 
 
 def test_the_block_absent_is_refused(tmp_path: Path) -> None:

@@ -92,10 +92,10 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
-    # adr S3 (AO1, AO2, ADR-1651): the binary reads ADR_NUMBER_SEED,
-    # PROJECT_VALIDATION_MODE and PROJECT_VALIDATION_ORG_GRANTS with no default.
+    # adr S3 (AO1, AO2, ADR-1651): the binary reads ADR_NUMBER_SEED and
+    # PROJECT_VALIDATION_ORG_GRANTS with no default. There is no `mode`
+    # (yaadgaar #1170, ADR-1785).
     ("numberSeed",),
-    ("projectValidation", "mode"),
     ("projectValidation", "orgGrants"),
 }
 
@@ -414,7 +414,7 @@ def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None
     who never set the key performs."""
     values = overlay(
         'tls:\n  enabled: true\nnumberSeed: "unseeded"\n'
-        'projectValidation:\n  mode: "counting"\n  orgGrants: "counting"\n',
+        'projectValidation:\n  orgGrants: "counting"\n',
         tmp_path,
     )
     assert_schema_refuses_client_auth(
@@ -437,7 +437,6 @@ def test_tls_client_auth_each_mode_passes_the_schema(tmp_path: Path) -> None:
 # missing and those cases keep measuring what `tls`'s `required` buys.
 S3_KNOBS = (
     "--set", "numberSeed=unseeded",
-    "--set", "projectValidation.mode=counting",
     "--set", "projectValidation.orgGrants=counting",
 )
 
@@ -856,7 +855,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "": {"required": ["server", "numberSeed", "projectValidation"]},
     # adr S3 (AO2): memory-db's block shape.
-    "projectValidation": {"type": "object", "required": ["mode", "orgGrants"]},
+    "projectValidation": {"type": "object", "required": ["orgGrants"]},
     "database": {
         "type": "object",
         "required": [
