@@ -314,3 +314,181 @@ pub fn summary_ids(page: &ListAdrsResponse) -> Vec<String> {
 }
 
 pub const SUMMARY: i32 = AdrListView::Summary as i32;
+
+// ── The S5 writes ──────────────────────────────────────────────────────────
+
+pub const REJECTED: i32 = AdrStatus::Rejected as i32;
+pub const UNSPECIFIED: i32 = AdrStatus::Unspecified as i32;
+
+/// One `TransitionAdr` with a fresh key.
+pub async fn try_transition(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+    to: i32,
+) -> Result<TransitionAdrResponse, Status> {
+    try_transition_keyed(db, scope, id, expect_version, to, &fresh_key()).await
+}
+
+pub async fn try_transition_keyed(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+    to: i32,
+    key: &str,
+) -> Result<TransitionAdrResponse, Status> {
+    db.transition_adr(Request::new(TransitionAdrRequest {
+        idempotency: Some(Idempotency { key: key.into() }),
+        scope: Some(scope),
+        id: id.into(),
+        expect_version,
+        to,
+    }))
+    .await
+    .map(|r| r.into_inner())
+}
+
+/// One `TransitionAdr` that must succeed.
+pub async fn transition(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+    to: i32,
+) -> TransitionAdrResponse {
+    try_transition(db, scope, id, expect_version, to)
+        .await
+        .expect("transition")
+}
+
+/// One `UpdateAdr` with a fresh key; `paths` is the mask.
+pub async fn try_update(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+    adr: Adr,
+    paths: &[&str],
+) -> Result<UpdateAdrResponse, Status> {
+    try_update_keyed(db, scope, id, expect_version, adr, paths, &fresh_key()).await
+}
+
+pub async fn try_update_keyed(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+    adr: Adr,
+    paths: &[&str],
+    key: &str,
+) -> Result<UpdateAdrResponse, Status> {
+    db.update_adr(Request::new(UpdateAdrRequest {
+        idempotency: Some(Idempotency { key: key.into() }),
+        scope: Some(scope),
+        id: id.into(),
+        expect_version,
+        adr: Some(adr),
+        update_mask: Some(prost_types::FieldMask {
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+        }),
+    }))
+    .await
+    .map(|r| r.into_inner())
+}
+
+/// One `DeleteAdr` with a fresh key.
+pub async fn try_delete(
+    db: &AdrDb,
+    scope: Scope,
+    id: &str,
+    expect_version: u64,
+) -> Result<DeleteAdrResponse, Status> {
+    db.delete_adr(Request::new(DeleteAdrRequest {
+        idempotency: Some(Idempotency { key: fresh_key() }),
+        scope: Some(scope),
+        id: id.into(),
+        expect_version,
+    }))
+    .await
+    .map(|r| r.into_inner())
+}
+
+/// A PROPOSED record at `visibility` superseding `targets`.
+pub fn proposed_as(title: &str, visibility: i32, targets: &[&str]) -> Adr {
+    Adr {
+        meta: Some(Meta {
+            visibility,
+            ..Default::default()
+        }),
+        ..superseding(title, PROPOSED, targets)
+    }
+}
+
+/// An `Adr` that carries only the fields an update mask names.
+pub fn patch(title: &str) -> Adr {
+    Adr {
+        title: title.into(),
+        ..Default::default()
+    }
+}
+
+impl World {
+    /// The ids an edge `id -> target` names, sorted.
+    pub async fn edges_of(&self, id: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT target_id FROM adr_supersedes WHERE adr_id = ? ORDER BY target_id",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .expect("edges")
+    }
+
+    /// The stored digest of one row, read past every predicate.
+    pub async fn stored_sha(&self, id: &str) -> Vec<u8> {
+        sqlx::query_scalar("SELECT fields_sha256 FROM adr WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("sha")
+    }
+
+    /// Whether the row is soft-deleted, and its number.
+    pub async fn deleted_and_number(&self, id: &str) -> (bool, u32) {
+        sqlx::query_as("SELECT deleted_at IS NOT NULL, number FROM adr WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("row")
+    }
+
+    /// Wait until `n` locking reads (`... FOR UPDATE`) of this test's database
+    /// have been executing for 300 ms. A locking read that nothing blocks runs
+    /// in microseconds, so one still running after 300 ms waits for a row lock
+    /// that a side transaction holds. (`INNODB_TRX` does not list every waiter
+    /// on MariaDB 11.8, so the process list is the evidence.)
+    pub async fn wait_for_row_lock_waits(&self, n: i64) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
+                 WHERE DB = DATABASE() AND ID <> CONNECTION_ID() \
+                 AND COMMAND IN ('Query', 'Execute') AND INFO LIKE '% FOR UPDATE' \
+                 AND TIME_MS >= 300",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .expect("row lock waits");
+            if waiting >= n {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{waiting} of {n} statements were waiting for a row lock after 30 s"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}

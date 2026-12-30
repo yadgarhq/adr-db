@@ -179,7 +179,7 @@ const SUMMARY_COLUMNS: &str = "id, version, number, title, status, \
 
 /// `(key, value)` pairs from a query that selects two columns, grouped by key
 /// in the order the query returned them.
-async fn grouped<T>(
+pub(crate) async fn grouped<T>(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
     ids: &[String],

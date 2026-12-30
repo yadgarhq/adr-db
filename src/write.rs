@@ -26,7 +26,13 @@
 //! A refusal returns before `record`, so its claim, counter step and every
 //! write roll back with it: a refused or rolled-back create consumes no number
 //! and leaves its key fresh. A deadlock (1213) runs the whole transaction
-//! again, at most three times, then answers `UNAVAILABLE` (ADR-1616).
+//! again, at most three times, then answers `UNAVAILABLE` (ADR-1616). So does
+//! error 1020 (`txn::Fail`).
+//!
+//! The other three writes sit beside it: `transition`, `update` and `delete`
+//! (stage S5), with what they share in `own` (the claim, the write predicate
+//! and the one refusal text). Each locks every row it changes in ONE statement
+//! in ascending `id` (`supersede::lock_set`).
 
 use prost::Message as _;
 use tonic::Status;
@@ -39,10 +45,18 @@ use crate::read::{columns, row_to_meta};
 use crate::service::AdrDb;
 use crate::txn::{self, Fail, Held, Retry};
 
+mod delete;
+mod own;
 mod supersede;
+mod transition;
+mod update;
 mod validate;
 
+pub use delete::DELETE_ADR;
+pub use own::{ILLEGAL_MOVE, NOT_PROPOSED, WRITE_REFUSED};
 pub use supersede::{TARGET_REFUSED, VISIBILITY_REFUSED};
+pub use transition::TRANSITION_ADR;
+pub use update::{MASKABLE, UPDATE_ADR};
 pub use validate::{MAX_KEY_BYTES, MAX_SUPERSEDES, MAX_TEXT_BYTES};
 
 use validate::Create;
