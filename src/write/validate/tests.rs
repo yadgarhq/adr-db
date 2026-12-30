@@ -34,3 +34,12 @@ fn the_default_is_project_only_for_an_org_class_with_a_project() {
         assert_eq!(default_visibility(&s(class, project)), Visibility::Private);
     }
 }
+
+#[test]
+fn an_echo_is_cut_to_64_bytes_on_a_character_boundary() {
+    assert_eq!(echo("short"), "short");
+    assert_eq!(echo(&"a".repeat(64)), "a".repeat(64));
+    assert_eq!(echo(&"a".repeat(65)), format!("{}...", "a".repeat(64)));
+    let cut = echo(&format!("{}é", "a".repeat(63)));
+    assert_eq!(cut, format!("{}...", "a".repeat(63)));
+}

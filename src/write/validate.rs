@@ -7,7 +7,10 @@
 //!   default (ADR-1672, ADR-1818). PROJECT needs a `Scope.project_id`.
 //! - The fields follow the plan's "Fields" table, and the caller-written text
 //!   totals at most 1 MiB in UTF-8 bytes (ADR-1636).
+//! - `supersedes` holds at most [`MAX_SUPERSEDES`] entries.
 //! - The idempotency key is at most 255 BYTES, the claim column's width.
+//! - A refusal echoes at most [`MAX_ECHO_BYTES`] of a caller's value, so a
+//!   multi-MiB field cannot fill the `grpc-message` trailer.
 
 use prost::Message as _;
 use tonic::Status;
@@ -25,6 +28,14 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024; // ADR-0569-EXCEPTION(CB): ruled 
 pub const MAX_TITLE_CHARS: usize = 256; // ADR-0569-EXCEPTION(CB): the column's width, not a knob.
 /// One `legacy_supersedes` entry, in bytes (the plan, as yaadgaar's `legacy_ref`).
 pub const MAX_LEGACY_BYTES: usize = 255; // ADR-0569-EXCEPTION(CB): a contract bound, not a knob.
+/// `supersedes` entries, at most: the 1 MiB record bound (ADR-1636) divided by
+/// the 47 bytes of one `yadgar:adr:<uuidv7>` id. It keeps every target query
+/// far under MariaDB's 65,535 placeholders per statement.
+pub const MAX_SUPERSEDES: usize = MAX_TEXT_BYTES / ID_BYTES; // ADR-0569-EXCEPTION(CB): derived from the record bound, not a knob.
+/// The most bytes of a caller's value a refusal text quotes.
+pub const MAX_ECHO_BYTES: usize = 64; // ADR-0569-EXCEPTION(CB): a message bound, not a knob.
+/// The length of one record id, `yadgar:adr:` and a hyphenated UUID.
+const ID_BYTES: usize = "yadgar:adr:".len() + 36; // ADR-0569-EXCEPTION(CB): the id's shape (D42), not a knob.
 /// `subsystem` is `[a-z0-9._-]{1,64}` when set.
 pub const MAX_SUBSYSTEM_CHARS: usize = 64; // ADR-0569-EXCEPTION(CB): a contract bound, not a knob.
 
@@ -157,6 +168,19 @@ fn invalid(message: String) -> Status {
     Status::invalid_argument(message)
 }
 
+/// At most [`MAX_ECHO_BYTES`] of `value`, cut on a character boundary, with
+/// `...` when cut.
+pub fn echo(value: &str) -> String {
+    if value.len() <= MAX_ECHO_BYTES {
+        return value.to_string();
+    }
+    let mut end = MAX_ECHO_BYTES;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &value[..end])
+}
+
 /// The text fields, checked. Returns the stored `subsystem` (trimmed and
 /// lowercased).
 fn text(adr: &Adr) -> Result<String, Status> {
@@ -168,7 +192,7 @@ fn text(adr: &Adr) -> Result<String, Status> {
     if !real_date(&adr.decided_on) {
         return Err(invalid(format!(
             "adr.decided_on {:?} is not a calendar date as YYYY-MM-DD",
-            adr.decided_on
+            echo(&adr.decided_on)
         )));
     }
     let prose = [
@@ -191,7 +215,7 @@ fn text(adr: &Adr) -> Result<String, Status> {
         return Err(invalid(format!(
             "adr.subsystem {:?} must match [a-z0-9._-]{{1,{MAX_SUBSYSTEM_CHARS}}} once trimmed \
              and lowercased",
-            adr.subsystem
+            echo(&adr.subsystem)
         )));
     }
     // The plan counts `title`, "the six prose fields", every list entry and
@@ -214,8 +238,14 @@ fn text(adr: &Adr) -> Result<String, Status> {
 }
 
 /// The list fields: no blank entry, a legacy reference of at most 255 bytes,
-/// and no target named twice.
+/// at most [`MAX_SUPERSEDES`] targets, and no target named twice.
 fn entries(adr: &Adr) -> Result<(), Status> {
+    if adr.supersedes.len() > MAX_SUPERSEDES {
+        return Err(invalid(format!(
+            "adr.supersedes holds {} entries; at most {MAX_SUPERSEDES} are allowed",
+            adr.supersedes.len()
+        )));
+    }
     if adr
         .alternatives_rejected
         .iter()

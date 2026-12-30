@@ -8,6 +8,11 @@ use std::sync::Arc;
 
 use support::*;
 use tonic::Code;
+use yadgar_adr_db::pb::yadgar::adr::v1::Adr;
+use yadgar_adr_db::pb::yadgar::common::v1::{Meta, Visibility};
+
+const PRIVATE: i32 = Visibility::Private as i32;
+const PROJECT: i32 = Visibility::Project as i32;
 
 #[tokio::test]
 async fn an_accepted_create_supersedes_its_target_in_the_same_transaction() {
@@ -69,10 +74,18 @@ async fn a_target_that_is_not_a_live_accepted_record_here_is_refused() {
     assert_eq!(w.footprint().await, before);
 }
 
+/// Deterministic: a side transaction holds the counter row `FOR UPDATE`, both
+/// racers start and block on it, and only then is it released. Neither racer
+/// can have read the target before the other committed.
 #[tokio::test]
 async fn two_racing_creates_on_one_target_one_wins() {
     let w = World::fresh("adr_db_supersede_race").await;
     let (t, _) = create(&w.db, scope(A, P), valid("target")).await;
+    let mut gate = w.pool.begin().await.expect("side transaction");
+    sqlx::query("SELECT next_number FROM adr_counter WHERE id = 1 FOR UPDATE")
+        .fetch_one(&mut *gate)
+        .await
+        .expect("hold the counter row");
     let db = Arc::new(w.with(ENFORCING_SEED_1));
     let racers: Vec<_> = (0..2)
         .map(|i| {
@@ -87,6 +100,8 @@ async fn two_racing_creates_on_one_target_one_wins() {
             })
         })
         .collect();
+    w.wait_for_counter_waits(2).await;
+    gate.rollback().await.expect("release the counter row");
     let mut codes = Vec::new();
     for racer in racers {
         codes.push(match racer.await.expect("task") {
@@ -120,7 +135,7 @@ async fn legacy_supersedes_is_stored_verbatim_and_changes_nothing_else() {
     let w = World::fresh("adr_db_supersede_legacy").await;
     let (other, _) = create(&w.db, scope(A, P), valid("other")).await;
     let legacy = "urn:yadgar:ledger:yadgarhq/docs:803".to_string();
-    let adr = yadgar_adr_db::pb::yadgar::adr::v1::Adr {
+    let adr = Adr {
         legacy_supersedes: vec![legacy.clone()],
         ..valid("successor")
     };
@@ -149,4 +164,70 @@ async fn a_member_cannot_supersede_another_members_record() {
     assert_eq!(theirs.code(), Code::FailedPrecondition);
     assert_eq!(theirs.message(), missing.message());
     assert_eq!(w.status_version(&t).await, (ACCEPTED as i8, 1));
+}
+
+/// `superseded_by` lists a superseder that is itself SUPERSEDED: T is
+/// superseded by S, then S by U, and T still names S.
+#[tokio::test]
+async fn a_superseder_that_is_itself_superseded_stays_listed() {
+    let w = World::fresh("adr_db_supersede_chain").await;
+    let (t, _) = create(&w.db, scope(A, P), valid("t")).await;
+    let (s, _) = create(&w.db, scope(A, P), superseding("s", ACCEPTED, &[&t])).await;
+    let (u, _) = create(&w.db, scope(A, P), superseding("u", ACCEPTED, &[&s])).await;
+    assert_eq!(w.status_version(&s).await.0, SUPERSEDED as i8);
+    assert_eq!(
+        get(&w.db, scope(A, P), &t).await.superseded_by,
+        vec![s.clone()]
+    );
+    assert_eq!(get(&w.db, scope(A, P), &s).await.superseded_by, vec![u]);
+}
+
+/// [`superseding`] with a requested visibility.
+fn superseding_as(title: &str, visibility: i32, targets: &[&str]) -> Adr {
+    Adr {
+        meta: Some(Meta {
+            visibility,
+            ..Default::default()
+        }),
+        ..superseding(title, ACCEPTED, targets)
+    }
+}
+
+/// ADR-1884: a supersede edge joins two records of one visibility. A mixed
+/// edge is INVALID_ARGUMENT, before any write, and the text does not name
+/// the target's visibility. The same-visibility edge still commits.
+#[tokio::test]
+async fn a_supersede_across_visibilities_is_refused_and_writes_nothing() {
+    let w = World::fresh("adr_db_supersede_visibility").await;
+    let (private, _) = create(&w.db, scope(A, P), with_visibility("private", PRIVATE)).await;
+    let (project, _) = create(&w.db, scope(A, P), with_visibility("project", PROJECT)).await;
+
+    let before = w.footprint().await;
+    for (visibility, target) in [(PRIVATE, &project), (PROJECT, &private)] {
+        let err = try_create(
+            &w.db,
+            scope(A, P),
+            superseding_as("s", visibility, &[target]),
+        )
+        .await
+        .expect_err("mixed visibility");
+        assert_eq!(err.code(), Code::InvalidArgument, "{target}: {err:?}");
+        let text = err.message().to_ascii_uppercase();
+        assert!(
+            !text.contains("PRIVATE") && !text.contains("PROJECT"),
+            "the refusal names no visibility: {err:?}"
+        );
+        assert_eq!(w.footprint().await, before, "{target}: nothing written");
+        assert_eq!(w.status_version(target).await, (ACCEPTED as i8, 1));
+    }
+
+    for (visibility, target) in [(PRIVATE, &private), (PROJECT, &project)] {
+        let (s, _) = create(
+            &w.db,
+            scope(A, P),
+            superseding_as("s", visibility, &[target]),
+        )
+        .await;
+        assert_eq!(get(&w.db, scope(A, P), target).await.superseded_by, vec![s]);
+    }
 }

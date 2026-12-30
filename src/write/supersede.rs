@@ -14,18 +14,29 @@
 //! observable across projects. Then `SELECT ... FOR UPDATE` in ascending id
 //! order and a re-check on the locked rows. The flips come before the edges:
 //! an edge insert's foreign-key check takes a shared lock on its target.
+//!
+//! **ONE VISIBILITY PER EDGE (ADR-1884).** A locked target whose visibility
+//! differs from the new record's is `INVALID_ARGUMENT`, and the transaction
+//! rolls back with nothing written. Visibility is set at create only (AO15),
+//! so no stored edge ever names a record the reader of its other end cannot
+//! read. The text names neither visibility.
 
 use sqlx::{MySql, Row as _, Transaction};
 use tonic::Status;
 
 use crate::boot::{Seed, SEED_CHART_KEY};
 use crate::pb::yadgar::adr::v1::AdrStatus;
-use crate::pb::yadgar::common::v1::Scope;
+use crate::pb::yadgar::common::v1::{Scope, Visibility};
 use crate::txn::Fail;
 
 /// One text for a missing, deleted, foreign, not-owned or not-ACCEPTED target.
 pub const TARGET_REFUSED: &str =
     "a supersedes target is not a live ACCEPTED record of yours in this project";
+
+/// A target of another visibility (ADR-1884). It names neither visibility.
+pub const VISIBILITY_REFUSED: &str =
+    "a supersedes target has another visibility than this record: a record may supersede only \
+     records of its own visibility (ADR-1884)";
 
 const ACCEPTED: i8 = AdrStatus::Accepted as i8;
 const SUPERSEDED: i8 = AdrStatus::Superseded as i8;
@@ -67,10 +78,12 @@ fn holes(n: usize) -> String {
 }
 
 /// Check, then lock, every target. Each must be the caller's own live
-/// ACCEPTED record in `Scope.project_id` (AO3 (a)).
+/// ACCEPTED record in `Scope.project_id` (AO3 (a)), of `visibility`
+/// (ADR-1884).
 pub async fn lock_targets(
     tx: &mut Transaction<'_, MySql>,
     scope: &Scope,
+    visibility: Visibility,
     targets: &[String],
 ) -> Result<(), Fail> {
     if targets.is_empty() {
@@ -95,7 +108,7 @@ pub async fn lock_targets(
     }
     // AUDIT: only placeholders are interpolated.
     let mut locked = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT project_id, owner_user_id, status, deleted_at IS NULL AS live \
+        "SELECT project_id, owner_user_id, status, visibility, deleted_at IS NULL AS live \
          FROM adr WHERE id IN ({}) ORDER BY id FOR UPDATE",
         holes(targets.len())
     )));
@@ -104,15 +117,21 @@ pub async fn lock_targets(
     }
     let rows = locked.fetch_all(&mut **tx).await?;
     let mut ok = rows.len() == targets.len();
+    let mut same_visibility = true;
     for row in &rows {
         let project: String = row.try_get("project_id")?;
         let owner: String = row.try_get("owner_user_id")?;
         let status: i8 = row.try_get("status")?;
         let live: bool = row.try_get("live")?;
+        let stored: i8 = row.try_get("visibility")?;
         ok &= project == scope.project_id && owner == scope.user_id && status == ACCEPTED && live;
+        same_visibility &= stored == visibility as i8;
     }
     if !ok {
         return Err(Status::failed_precondition(TARGET_REFUSED).into());
+    }
+    if !same_visibility {
+        return Err(Status::invalid_argument(VISIBILITY_REFUSED).into());
     }
     Ok(())
 }

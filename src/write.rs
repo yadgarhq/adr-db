@@ -17,7 +17,8 @@
 //!    would turn the two-creators race into error 1020, not the
 //!    `FAILED_PRECONDITION` the plan states.
 //! 3. The targets, read without a lock, then locked in id order and
-//!    re-checked (`supersede::lock_targets`).
+//!    re-checked, their visibility included (`supersede::lock_targets`,
+//!    ADR-1884).
 //! 4. For an ACCEPTED record, the guarded flips (`supersede::flip`).
 //! 5. The row, then the edges.
 //! 6. The claim's answer, then commit.
@@ -41,8 +42,8 @@ use crate::txn::{self, Fail, Held, Retry};
 mod supersede;
 mod validate;
 
-pub use supersede::TARGET_REFUSED;
-pub use validate::{MAX_KEY_BYTES, MAX_TEXT_BYTES};
+pub use supersede::{TARGET_REFUSED, VISIBILITY_REFUSED};
+pub use validate::{MAX_KEY_BYTES, MAX_SUPERSEDES, MAX_TEXT_BYTES};
 
 use validate::Create;
 
@@ -104,7 +105,7 @@ async fn once(held: &mut Held, call: &Create<'_>, seed: Seed) -> Result<CreateAd
     let number = supersede::allocate(&mut tx, seed).await?;
 
     // 3 and 4. The targets, and their flips when this record is ACCEPTED.
-    supersede::lock_targets(&mut tx, scope, &adr.supersedes).await?;
+    supersede::lock_targets(&mut tx, scope, call.visibility, &adr.supersedes).await?;
     if adr.status == AdrStatus::Accepted as i32 {
         supersede::flip(&mut tx, scope, &adr.supersedes).await?;
     }

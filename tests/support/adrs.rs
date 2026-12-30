@@ -194,6 +194,30 @@ impl World {
             .expect("test statement");
     }
 
+    /// Wait until `n` statements on this test's database are executing a write
+    /// to the counter row: with the row held `FOR UPDATE`, each one waits.
+    pub async fn wait_for_counter_waits(&self, n: i64) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
+                 WHERE DB = DATABASE() AND ID <> CONNECTION_ID() \
+                 AND COMMAND IN ('Query', 'Execute') AND INFO LIKE '% adr_counter %'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .expect("lock waits");
+            if waiting >= n {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{waiting} of {n} counter writes were waiting after 30 s"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// Rows, edges, claims and the counter: what a refused write must leave.
     pub async fn footprint(&self) -> (i64, i64, i64, Option<u32>) {
         (
