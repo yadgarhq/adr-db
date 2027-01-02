@@ -26,11 +26,6 @@ pub mod write;
 /// cross-package references are emitted as `super::super::common::v1::Meta`, so
 /// a flattened tree fails to compile with an error that points at generated code
 /// rather than at this file.
-///
-/// `doc_lazy_continuation` is allowed because prost copies proto comments into
-/// doc comments verbatim, and the v22 contract's wrapped list items fail that
-/// lint in code this crate does not write.
-#[allow(clippy::doc_lazy_continuation)]
 pub mod pb {
     pub mod yadgar {
         pub mod common {
